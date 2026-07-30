@@ -1,0 +1,16 @@
+---
+description: Sentinel repo role — FastAPI backend on Render for Astro blog dashboard
+alwaysApply: true
+---
+
+# Sentinel Project Context
+
+- This repo is the **fraud-detection backend** (FastAPI + ML engine), not the personal blog.
+- Blog/portfolio lives in a separate Astro repo (`mio-portfolio`) and consumes these APIs.
+- Backend is intended for **Render**; local stack via Docker Compose:
+  - API `localhost:8000` (Swagger `/docs`)
+  - FastHTML dashboard `localhost:5000`
+  - PostgreSQL service `db`
+- Product name: **Sentinel / SentinelGraph AI** — hybrid rules + graph + ML antifraud demo.
+- Prefer F1 / Recall / Precision / PR-AUC over raw accuracy when discussing or showing metrics.
+---

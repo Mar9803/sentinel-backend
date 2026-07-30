@@ -1,0 +1,16 @@
+---
+description: Align business logic with docsAgent before implementing changes
+globs: docsAgent/**/*.md,src/**/*.py,app/**/*.py
+alwaysApply: false
+---
+
+# docsAgent Alignment
+
+- Business intent lives in `docsAgent/` (architecture, ML specs, frontend storytelling).
+- Before changing decision logic, rules, or Model Battle behavior, read the matching doc:
+  - `1-Architettura-Globale.md`
+  - `2-Backend-ML.md`
+  - `3-Frontend-UI.md`
+- `docsAgent` is the **target product bible**; code may still be MVP — if you implement or diverge, note the gap and update the doc when behavior becomes intentional.
+- Root file `DocuAgent.md` may be referenced elsewhere; prefer `docsAgent/` as the source of truth in this repo.
+---

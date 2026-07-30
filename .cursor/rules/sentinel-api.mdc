@@ -1,0 +1,25 @@
+---
+description: FastAPI async endpoints, Pydantic schemas, and CORS conventions
+globs: app/**/*.py,dashboard/**/*.py,src/web/**/*.py
+alwaysApply: false
+---
+
+# API / Serving Layer
+
+- Keep routes **async** where I/O-bound; validate I/O with Pydantic models in `app/schemas/`.
+- Do **not** put ML training or raw sklearn pipelines in `app/main.py` — call `FraudWrapper.predict_all()` only.
+- CORS: allow blog/dashboard origins only (GitHub Pages / Astro local / dashboard ports); avoid `*` for credentials-sensitive setups.
+- New endpoints: add/update schemas first, then wire the route, then keep response contracts stable for the Astro client.
+
+```python
+# ❌ BAD — model logic in the route
+@app.post("/predict")
+async def predict(payload: dict):
+    return pipeline.predict(payload)
+
+# ✅ GOOD — schema + wrapper
+@app.post("/api/v1/predict", response_model=PredictionResponse)
+async def predict(transaction: TransactionInput) -> PredictionResponse:
+    return fraud_wrapper.predict_all(transaction.to_wrapper_dict())
+```
+---

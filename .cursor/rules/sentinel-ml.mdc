@@ -1,0 +1,22 @@
+---
+description: ML engine rules — FraudWrapper only, no leakage, metric focus
+globs: src/engine/**/*.py,src/model.py,src/features.py,src/graph_analysis.py,scripts/**/*.py,models/**
+alwaysApply: false
+---
+
+# ML / Engine
+
+- Single inference entrypoint: `src/engine/wrapper.py` → `FraudWrapper.predict_all()`.
+- Never expose sklearn/XGBoost pipelines directly to FastAPI routes.
+- Avoid **data leakage**: each model keeps its own preprocessing (`ColumnTransformer` / Pipeline); fit transforms only on training data.
+- Decision layers (target design): static rules → XGBoost (known patterns) → unsupervised (IF / Autoencoder for zero-day).
+- When changing scorers or thresholds, keep wrapper orchestration and decision semantics (`PASS` / `ALERT` / `BLOCK`) consistent.
+
+```python
+# ❌ BAD
+app.state.xgb_pipeline.predict(raw_df)
+
+# ✅ GOOD
+fraud_wrapper.predict_all(transaction_dict)
+```
+---
