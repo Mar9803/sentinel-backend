@@ -548,8 +548,14 @@ def _curve_chart(points: list[dict[str, Any]], title: str, x_label: str, y_label
     height = 180
     padding = 24
 
-    xs = [float(point.get("x", 0.0)) for point in points]
-    ys = [float(point.get("y", 0.0)) for point in points]
+    # Downsample dense curves (ROC/PR) so the SVG stays light for embed payloads.
+    step = max(1, len(points) // 120)
+    sampled = points[::step]
+    if sampled[-1] is not points[-1]:
+        sampled = list(sampled) + [points[-1]]
+
+    xs = [float(point.get("x", 0.0)) for point in sampled]
+    ys = [float(point.get("y", 0.0)) for point in sampled]
     min_x, max_x = min(xs), max(xs)
     min_y, max_y = min(ys), max(ys)
     x_span = max(max_x - min_x, 1e-9)
@@ -561,17 +567,18 @@ def _curve_chart(points: list[dict[str, Any]], title: str, x_label: str, y_label
         py = height - padding - ((y - min_y) / y_span) * (height - (padding * 2))
         coords.append(f"{px:.1f},{py:.1f}")
 
+    # Raw SVG: FastHTML's wildcard import does not expose Line/Polyline helpers.
+    svg_markup = f"""
+    <svg class="mt-4 h-auto w-full" viewBox="0 0 {width} {height}" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <line x1="{padding}" y1="{height - padding}" x2="{width - padding}" y2="{height - padding}" stroke="#475569" stroke-width="2" />
+      <line x1="{padding}" y1="{padding}" x2="{padding}" y2="{height - padding}" stroke="#475569" stroke-width="2" />
+      <polyline points="{' '.join(coords)}" stroke="#34d399" stroke-width="3" fill="none" />
+    </svg>
+    """
+
     return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
         H4(title, cls=KPI_LABEL_CLS),
-        Svg(
-            cls="mt-4 h-auto w-full",
-            viewBox=f"0 0 {width} {height}",
-            fill="none",
-        )(
-            Line(x1=str(padding), y1=str(height - padding), x2=str(width - padding), y2=str(height - padding), stroke="#475569", stroke_width="2"),
-            Line(x1=str(padding), y1=str(padding), x2=str(padding), y2=str(height - padding), stroke="#475569", stroke_width="2"),
-            Polyline(points=" ".join(coords), stroke="#34d399", stroke_width="3", fill="none"),
-        ),
+        NotStr(svg_markup),
         Div(cls="mt-3 flex justify-between text-[11px] text-slate-400")(
             Span(x_label),
             Span(y_label),
@@ -734,27 +741,54 @@ def render_transaction_result(label: str, result: dict, payload: dict[str, Any])
     )
 
 
-def _dashboard_core() -> Any:
-    return Div(id="sentinel-simulation-widget", cls="w-full")(
-        _kpi_panel(),
-        Div(
+def _analytics_panels(*, eager: bool) -> tuple[Any, Any]:
+    """
+    eager=True: render panels server-side (needed for /dashboard/embed consumed by Astro SSR).
+    eager=False: HTMX placeholders (full /dashboard/ page where FastHTML already loads HTMX).
+    """
+    if eager:
+        stats = _fetch_backend_json("/api/stats")
+        recent = _fetch_backend_json("/api/analytics/recent?limit=5")
+        evaluation = _fetch_backend_json("/api/evaluation/xgb")
+        enterprise = Div(
             id="enterprise-snapshot",
             cls="mt-8",
             hx_get=_p("/enterprise-snapshot"),
-            hx_trigger="load, every 15s",
+            hx_trigger="every 15s",
             hx_swap="innerHTML",
-        )(
-            P("Loading enterprise snapshot…", cls="text-sm text-slate-500")
-        ),
-        Div(
+        )(_enterprise_snapshot_panel(stats, recent))
+        xgb_eval = Div(
             id="xgb-eval-snapshot",
             cls="mt-8",
             hx_get=_p("/xgb-eval-snapshot"),
-            hx_trigger="load, every 45s",
+            hx_trigger="every 45s",
             hx_swap="innerHTML",
-        )(
-            P("Loading XGBoost evaluation…", cls="text-sm text-slate-500")
-        ),
+        )(_xgb_evaluation_panel(evaluation))
+        return enterprise, xgb_eval
+
+    enterprise = Div(
+        id="enterprise-snapshot",
+        cls="mt-8",
+        hx_get=_p("/enterprise-snapshot"),
+        hx_trigger="load, every 15s",
+        hx_swap="innerHTML",
+    )(P("Loading enterprise snapshot…", cls="text-sm text-slate-500"))
+    xgb_eval = Div(
+        id="xgb-eval-snapshot",
+        cls="mt-8",
+        hx_get=_p("/xgb-eval-snapshot"),
+        hx_trigger="load, every 45s",
+        hx_swap="innerHTML",
+    )(P("Loading XGBoost evaluation…", cls="text-sm text-slate-500"))
+    return enterprise, xgb_eval
+
+
+def _dashboard_core(*, eager_analytics: bool = False) -> Any:
+    enterprise, xgb_eval = _analytics_panels(eager=eager_analytics)
+    return Div(id="sentinel-simulation-widget", cls="w-full")(
+        _kpi_panel(),
+        enterprise,
+        xgb_eval,
         Div(id="stream-controls-slot")(_stream_controls(running=False)),
         _stream_boot_loader(),
         Div(cls="mt-6")(
@@ -810,10 +844,13 @@ def dashboard_home():
 @rt("/embed")
 def dashboard_embed():
     """
-    Fragment HTML per Astro. Tutti gli attributi HTMX usano URL assoluti via _p()
-    (BACKEND_BASE_URL + /dashboard/...) per evitare richieste verso :4321.
+    Fragment HTML per Astro SSR (`set:html`).
+
+    Analytics panels are rendered eagerly so the first HTML payload already contains
+    Enterprise snapshot + XGBoost evaluation without waiting for hx-trigger=load.
+    HTMX absolute URLs via _p() still refresh those panels after process().
     """
-    fragment = Div(cls="w-full")(_embed_assets(), _dashboard_core())
+    fragment = Div(cls="w-full")(_embed_assets(), _dashboard_core(eager_analytics=True))
     return HTMLResponse(content=to_xml(fragment), media_type="text/html")
 
 
