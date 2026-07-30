@@ -31,6 +31,18 @@ class TransactionInput(BaseModel):
         default=None,
         description="Tipo carta (opzionale, riservato ai modelli ML in fase 2).",
     )
+    source: str = Field(
+        default="api",
+        description="Origine della transazione, utile per analytics e audit trail.",
+    )
+    scenario_name: str | None = Field(
+        default=None,
+        description="Nome dello scenario simulato, se presente.",
+    )
+    simulation_run_id: str | None = Field(
+        default=None,
+        description="Identificativo opzionale del batch/run di simulazione.",
+    )
 
     @field_validator("country")
     @classmethod

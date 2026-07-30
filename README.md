@@ -30,6 +30,8 @@ The entire stack (Backend, Frontend, and Database) is orchestrated via Docker Co
 * **Frontend Dashboard**: `http://localhost:5000` (Powered by FastHTML)
 * **API Backend**: `http://localhost:8000`
 * **API Documentation**: `http://localhost:8000/docs` (Swagger UI)
+
+4. **Local testing guide**: see [`docs/local-stack-testing.md`](docs/local-stack-testing.md) for Docker smoke tests, evaluation artifacts, simulation runs, and dashboard checks.
 ---
 
 ## 🏗️ System Architecture

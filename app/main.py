@@ -1,12 +1,24 @@
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 import pandas as pd
 import numpy as np
 import io
 import joblib
 
-from app.schemas import PredictionResponse, TransactionInput
+from app.schemas import (
+    AnalyticsStatsResponse,
+    PredictionResponse,
+    RecentPredictionsResponse,
+    SimulationRunCompleteRequest,
+    SimulationRunCreateRequest,
+    SimulationRunResponse,
+    TransactionInput,
+    XGBoostEvaluationResponse,
+)
+from src.analytics import load_xgb_evaluation
 from src.engine.wrapper import FraudWrapper
+from src.persistence import SentinelRepository
 from src.web.dashboard import dashboard_app
 from src.graph_analysis import SentinelGraph
 from src.features import FeatureEngineer
@@ -52,23 +64,64 @@ except Exception as e:
 graph_engine = SentinelGraph(n_neighbors=5, threshold=0.5)
 engineer = FeatureEngineer()
 fraud_wrapper = FraudWrapper()
+repository = SentinelRepository()
 
 app.mount("/dashboard", dashboard_app)
+
+
+@app.on_event("startup")
+async def startup_event() -> None:
+    await run_in_threadpool(repository.initialize)
 
 @app.get("/")
 def root():
     return {"status": "Il Beckend è vivo", "project": "SentinelGraph AI"}
 
 # ESEMPIO ENDPOINT PER I GRAFICI
-@app.get("/api/stats")
-async def get_stats():
+@app.get("/api/stats", response_model=AnalyticsStatsResponse)
+async def get_stats() -> AnalyticsStatsResponse:
     """Endpoint veloce per il blog Astro"""
-    return {
-        "status": "online",
-        "engine": "Isolation Forest + NetworkX",
-        "alerts_today": 12, # Esempio di dato statico o recuperato da DB
-        "risk_levels": {"Safe": 85, "Warning": 10, "Fraud": 5}
-    }
+    stats = await run_in_threadpool(repository.get_stats)
+    return AnalyticsStatsResponse.model_validate(stats)
+
+
+@app.get("/api/analytics/recent", response_model=RecentPredictionsResponse)
+async def get_recent_predictions(limit: int = 10) -> RecentPredictionsResponse:
+    items = await run_in_threadpool(repository.get_recent_predictions, limit)
+    return RecentPredictionsResponse.model_validate({"items": items})
+
+
+@app.get("/api/evaluation/xgb", response_model=XGBoostEvaluationResponse)
+async def get_xgb_evaluation() -> XGBoostEvaluationResponse:
+    artifact = await run_in_threadpool(load_xgb_evaluation)
+    return XGBoostEvaluationResponse.model_validate(artifact)
+
+
+@app.post("/api/v1/simulation-runs", response_model=SimulationRunResponse, status_code=201)
+async def create_simulation_run(payload: SimulationRunCreateRequest) -> SimulationRunResponse:
+    health = await run_in_threadpool(repository.health)
+    if not (health.enabled and health.connected):
+        raise HTTPException(status_code=503, detail="Database unavailable for simulation runs")
+    run = await run_in_threadpool(
+        repository.create_simulation_run,
+        payload.scenario_name,
+        payload.source,
+        payload.notes,
+    )
+    return SimulationRunResponse.model_validate(run)
+
+
+@app.post("/api/v1/simulation-runs/{run_id}/complete", response_model=SimulationRunResponse)
+async def complete_simulation_run(
+    run_id: str, payload: SimulationRunCompleteRequest
+) -> SimulationRunResponse:
+    health = await run_in_threadpool(repository.health)
+    if not (health.enabled and health.connected):
+        raise HTTPException(status_code=503, detail="Database unavailable for simulation runs")
+    run = await run_in_threadpool(repository.complete_simulation_run, run_id, payload.total_events)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Simulation run not found: {run_id}")
+    return SimulationRunResponse.model_validate(run)
 
 
 @app.post("/api/v1/predict", response_model=PredictionResponse)
@@ -77,9 +130,16 @@ async def predict_transaction(transaction: TransactionInput) -> PredictionRespon
     Inferenza transazionale in tempo reale tramite FraudWrapper (Primo Muro: regole statiche).
     """
     try:
-        result = fraud_wrapper.predict_all(transaction.to_wrapper_dict())
+        wrapper_payload = transaction.to_wrapper_dict()
+        result = fraud_wrapper.predict_all(wrapper_payload)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    audit_payload = transaction.model_dump(mode="json")
+    try:
+        await run_in_threadpool(repository.record_prediction, audit_payload, result)
+    except Exception as exc:
+        print(f"⚠️ Persistence warning: {exc}")
 
     return PredictionResponse.model_validate(result)
 

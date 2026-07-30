@@ -10,6 +10,7 @@ alwaysApply: false
 - Do **not** put ML training or raw sklearn pipelines in `app/main.py` — call `FraudWrapper.predict_all()` only.
 - CORS: allow blog/dashboard origins only (GitHub Pages / Astro local / dashboard ports); avoid `*` for credentials-sensitive setups.
 - New endpoints: add/update schemas first, then wire the route, then keep response contracts stable for the Astro client.
+- Any new dashboard data or metric must be exposed through reusable backend API contracts first, so both the internal FastHTML dashboard and the external Astro frontend can consume the same source of truth.
 
 ```python
 # ❌ BAD — model logic in the route

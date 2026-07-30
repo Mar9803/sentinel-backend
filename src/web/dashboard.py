@@ -11,6 +11,7 @@ import os
 from datetime import datetime
 from typing import Any
 
+import httpx
 from fastcore.xml import to_xml
 from fasthtml.common import *
 from starlette.responses import HTMLResponse
@@ -95,8 +96,24 @@ def _p(path: str) -> str:
     return f"{BACKEND_BASE_URL}{DASHBOARD_PREFIX}{path}"
 
 
+def _api(path: str) -> str:
+    if not path.startswith("/"):
+        path = f"/{path}"
+    return f"{BACKEND_BASE_URL}{path}"
+
+
 def _html_response(*parts: Any) -> HTMLResponse:
     return HTMLResponse("".join(to_xml(p) for p in parts), media_type="text/html")
+
+
+def _fetch_backend_json(path: str) -> dict[str, Any]:
+    try:
+        with httpx.Client(timeout=5.0) as client:
+            response = client.get(_api(path))
+            response.raise_for_status()
+            return response.json()
+    except Exception as exc:
+        return {"status": "error", "detail": str(exc)}
 
 
 def _clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -142,6 +159,130 @@ def _kpi_panel() -> Any:
             "Vanity accuracy",
             f"{m.vanity_accuracy_pct:.1f}%",
             "text-amber-300",
+        ),
+    )
+
+
+def _enterprise_metric_card(label: str, value: str, hint: str, accent: str) -> Any:
+    return Div(cls="rounded-xl border border-slate-500 bg-slate-700/80 p-4")(
+        P(label, cls=KPI_LABEL_CLS),
+        P(value, cls=f"mt-2 text-2xl font-black {accent}"),
+        P(hint, cls="mt-2 text-xs text-slate-400"),
+    )
+
+
+def _recent_prediction_item(item: dict[str, Any]) -> Any:
+    rules = ", ".join(item.get("triggered_rules") or []) or "No static rules"
+    models = item.get("models") or {}
+    model_bits = [f"{name}: {score:.2f}" for name, score in models.items() if score is not None]
+    models_text = " | ".join(model_bits) if model_bits else "No model scores stored"
+    return Div(cls="rounded-xl border border-slate-600 bg-slate-900/60 p-3")(
+        Div(cls="flex flex-wrap items-center justify-between gap-2")(
+            P(
+                f"{item.get('transaction_id', '—')} · {item.get('decision', 'PASS')}",
+                cls="font-mono text-sm font-semibold text-slate-100",
+            ),
+            Span(
+                item.get("scenario_name") or item.get("source", "api"),
+                cls="rounded-full bg-slate-700 px-2 py-1 text-[11px] text-slate-300",
+            ),
+        ),
+        P(
+            f"{item.get('country', '--')} · € {float(item.get('amount', 0.0)):,.2f} · score {float(item.get('final_score', 0.0)):.4f}",
+            cls="mt-2 text-xs text-slate-300",
+        ),
+        P(rules, cls="mt-2 text-xs text-amber-300"),
+        P(models_text, cls="mt-1 text-[11px] text-slate-400"),
+    )
+
+
+def _recent_run_item(item: dict[str, Any]) -> Any:
+    return Div(cls="rounded-xl border border-slate-600 bg-slate-900/60 p-3")(
+        P(item.get("scenario_name") or "Unnamed run", cls="text-sm font-semibold text-slate-100"),
+        P(
+            f"{item.get('status', 'running')} · {item.get('total_events', 0)} events · {item.get('source', 'simulator')}",
+            cls="mt-1 text-xs text-slate-400",
+        ),
+    )
+
+
+def _enterprise_snapshot_panel(stats: dict[str, Any], recent_payload: dict[str, Any]) -> Any:
+    database = stats.get("database") or {}
+    status = stats.get("status", "online")
+    status_text = "Connected" if database.get("connected") else "Unavailable"
+    status_accent = "text-emerald-300" if database.get("connected") else "text-amber-300"
+    recent_items = recent_payload.get("items") or []
+    recent_runs = stats.get("recent_runs") or []
+
+    return Div(cls="rounded-2xl border border-slate-500 bg-slate-800/90 p-6")(
+        Div(cls="flex flex-wrap items-start justify-between gap-4")(
+            Div()(
+                H3("Enterprise snapshot", cls="text-lg font-black text-slate-100"),
+                P(
+                    "Reusable backend analytics for both FastHTML and the external Astro frontend.",
+                    cls="mt-2 text-sm text-slate-400",
+                ),
+            ),
+            Span(
+                f"Backend {status}",
+                cls="rounded-full bg-slate-700 px-3 py-1 text-xs font-semibold text-slate-200",
+            ),
+        ),
+        Div(cls="mt-5 grid grid-cols-2 gap-3 xl:grid-cols-4")(
+            _enterprise_metric_card(
+                "Total predictions",
+                str(stats.get("total_predictions", 0)),
+                "Persisted decisions in PostgreSQL",
+                "text-slate-100",
+            ),
+            _enterprise_metric_card(
+                "Alerts today",
+                str(stats.get("alerts_today", 0)),
+                "ALERT + BLOCK from the current UTC day",
+                "text-amber-300",
+            ),
+            _enterprise_metric_card(
+                "Blocked total",
+                str(stats.get("blocked_total", 0)),
+                "Historical hard blocks across all stored runs",
+                "text-red-300",
+            ),
+            _enterprise_metric_card(
+                "Database status",
+                status_text,
+                "Shared source of truth for dashboards and blog widgets",
+                status_accent,
+            ),
+        ),
+        Div(cls="mt-6 grid gap-4 lg:grid-cols-2")(
+            Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+                H4("Recent decisions", cls=KPI_LABEL_CLS),
+                P(
+                    "Operational trail from `/api/analytics/recent`.",
+                    cls="mt-2 text-xs text-slate-400",
+                ),
+                Div(cls="mt-4 space-y-3")(
+                    *(
+                        [_recent_prediction_item(item) for item in recent_items]
+                        if recent_items
+                        else [P("No persisted predictions yet.", cls="text-sm text-slate-500")]
+                    )
+                ),
+            ),
+            Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+                H4("Recent simulation runs", cls=KPI_LABEL_CLS),
+                P(
+                    "Stored scenario batches help separate live serving from evaluation logic.",
+                    cls="mt-2 text-xs text-slate-400",
+                ),
+                Div(cls="mt-4 space-y-3")(
+                    *(
+                        [_recent_run_item(item) for item in recent_runs]
+                        if recent_runs
+                        else [P("No simulation runs recorded yet.", cls="text-sm text-slate-500")]
+                    )
+                ),
+            ),
         ),
     )
 
@@ -396,6 +537,179 @@ def _models_grid(models: dict[str, Any] | None) -> Any:
     )
 
 
+def _curve_chart(points: list[dict[str, Any]], title: str, x_label: str, y_label: str) -> Any:
+    if not points:
+        return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+            H4(title, cls=KPI_LABEL_CLS),
+            P("Artifact not generated yet.", cls="mt-3 text-sm text-slate-500"),
+        )
+
+    width = 300
+    height = 180
+    padding = 24
+
+    xs = [float(point.get("x", 0.0)) for point in points]
+    ys = [float(point.get("y", 0.0)) for point in points]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    x_span = max(max_x - min_x, 1e-9)
+    y_span = max(max_y - min_y, 1e-9)
+
+    coords = []
+    for x, y in zip(xs, ys):
+        px = padding + ((x - min_x) / x_span) * (width - (padding * 2))
+        py = height - padding - ((y - min_y) / y_span) * (height - (padding * 2))
+        coords.append(f"{px:.1f},{py:.1f}")
+
+    return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+        H4(title, cls=KPI_LABEL_CLS),
+        Svg(
+            cls="mt-4 h-auto w-full",
+            viewBox=f"0 0 {width} {height}",
+            fill="none",
+        )(
+            Line(x1=str(padding), y1=str(height - padding), x2=str(width - padding), y2=str(height - padding), stroke="#475569", stroke_width="2"),
+            Line(x1=str(padding), y1=str(padding), x2=str(padding), y2=str(height - padding), stroke="#475569", stroke_width="2"),
+            Polyline(points=" ".join(coords), stroke="#34d399", stroke_width="3", fill="none"),
+        ),
+        Div(cls="mt-3 flex justify-between text-[11px] text-slate-400")(
+            Span(x_label),
+            Span(y_label),
+        ),
+    )
+
+
+def _confusion_matrix_panel(matrix: dict[str, Any]) -> Any:
+    return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+        H4("Confusion matrix", cls=KPI_LABEL_CLS),
+        Div(cls="mt-4 grid grid-cols-2 gap-3")(
+            _enterprise_metric_card("True negatives", str(matrix.get("tn", 0)), "Legit transactions correctly passed", "text-slate-100"),
+            _enterprise_metric_card("False positives", str(matrix.get("fp", 0)), "Customer friction from unnecessary alerts", "text-amber-300"),
+            _enterprise_metric_card("False negatives", str(matrix.get("fn", 0)), "Missed frauds with real business cost", "text-red-300"),
+            _enterprise_metric_card("True positives", str(matrix.get("tp", 0)), "Frauds correctly captured", KPI_GAINS_CLS),
+        ),
+    )
+
+
+def _shap_panel(items: list[dict[str, Any]]) -> Any:
+    if not items:
+        return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+            H4("SHAP explainability", cls=KPI_LABEL_CLS),
+            P("Run offline evaluation to compute XGBoost SHAP feature importance.", cls="mt-3 text-sm text-slate-500"),
+        )
+
+    max_value = max(float(item.get("mean_abs_shap", 0.0)) for item in items) or 1.0
+    bars = []
+    for item in items[:8]:
+        value = float(item.get("mean_abs_shap", 0.0))
+        width = max(6, int((value / max_value) * 100))
+        bars.append(
+            Div(cls="space-y-1")(
+                Div(cls="flex items-center justify-between gap-3 text-xs")(
+                    Span(item.get("feature", "feature"), cls="font-mono text-slate-200"),
+                    Span(f"{value:.4f}", cls="text-slate-400"),
+                ),
+                Div(cls="h-2 overflow-hidden rounded-full bg-slate-700")(
+                    Div(cls="h-full rounded-full bg-indigo-400", style=f"width: {width}%")
+                ),
+            )
+        )
+
+    return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+        H4("SHAP explainability", cls=KPI_LABEL_CLS),
+        P("Mean absolute SHAP impact for top XGBoost features on the offline holdout sample.", cls="mt-2 text-xs text-slate-400"),
+        Div(cls="mt-4 space-y-3")(*bars),
+    )
+
+
+def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
+    threshold_rows = payload.get("threshold_analysis") or []
+    best_threshold = max(threshold_rows, key=lambda row: row.get("f1", 0.0)) if threshold_rows else None
+    note = payload.get("note")
+
+    return Div(cls="rounded-2xl border border-slate-500 bg-slate-800/90 p-6")(
+        Div(cls="flex flex-wrap items-start justify-between gap-4")(
+            Div()(
+                H3("XGBoost evaluation", cls="text-lg font-black text-slate-100"),
+                P(
+                    "Offline holdout metrics explain model quality; operational analytics explain live behavior.",
+                    cls="mt-2 text-sm text-slate-400",
+                ),
+            ),
+            Span(
+                payload.get("status", "unavailable"),
+                cls="rounded-full bg-slate-700 px-3 py-1 text-xs font-semibold text-slate-200",
+            ),
+        ),
+        Div(cls="mt-5 grid grid-cols-2 gap-3 xl:grid-cols-5")(
+            _enterprise_metric_card("Precision", f"{float(payload.get('precision', 0.0)):.3f}", "False positives under control", "text-amber-300"),
+            _enterprise_metric_card("Recall", f"{float(payload.get('recall', 0.0)):.3f}", "Coverage of actual fraud cases", KPI_GAINS_CLS),
+            _enterprise_metric_card("F1-score", f"{float(payload.get('f1', 0.0)):.3f}", "Balanced operating quality", "text-slate-100"),
+            _enterprise_metric_card("ROC AUC", f"{float(payload.get('roc_auc', 0.0)):.3f}", "Ranking quality across thresholds", "text-cyan-300"),
+            _enterprise_metric_card("PR AUC", f"{float(payload.get('pr_auc', 0.0)):.3f}", "More honest under class imbalance", "text-violet-300"),
+        ),
+        P(
+            note or "Use this panel to judge model quality without confusing live serving telemetry with holdout evaluation.",
+            cls="mt-4 text-sm text-slate-400",
+        ),
+        Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
+            _confusion_matrix_panel(payload.get("confusion_matrix") or {}),
+            Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+                H4("Threshold trade-off", cls=KPI_LABEL_CLS),
+                P(
+                    (
+                        f"Recommended threshold {best_threshold.get('threshold', 0.5):.2f} "
+                        f"maximizes F1 at {best_threshold.get('f1', 0.0):.3f}."
+                    )
+                    if best_threshold
+                    else "Threshold analysis becomes available after offline evaluation.",
+                    cls="mt-3 text-sm text-slate-300",
+                ),
+                P(
+                    (
+                        f"FP rate {best_threshold.get('false_positive_rate', 0.0):.3f} · "
+                        f"FN rate {best_threshold.get('false_negative_rate', 0.0):.3f}"
+                    )
+                    if best_threshold
+                    else "Fraud projects should reason explicitly about false positives vs false negatives.",
+                    cls="mt-2 text-xs text-slate-400",
+                ),
+                _curve_chart(
+                    [
+                        {"x": row.get("threshold", 0.0), "y": row.get("f1", 0.0)}
+                        for row in threshold_rows
+                    ],
+                    "Threshold vs F1",
+                    "Threshold",
+                    "F1",
+                ),
+            ),
+        ),
+        Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
+            _curve_chart(payload.get("roc_curve") or [], "ROC curve", "FPR", "TPR"),
+            _curve_chart(payload.get("pr_curve") or [], "Precision-Recall curve", "Recall", "Precision"),
+        ),
+        Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
+            _shap_panel(payload.get("shap_summary") or []),
+            Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
+                H4("Business interpretation", cls=KPI_LABEL_CLS),
+                P(
+                    "False negatives miss fraud and burn money. False positives create friction. Recall and F1 therefore matter more than raw accuracy in Sentinel.",
+                    cls="mt-3 text-sm text-slate-300",
+                ),
+                P(
+                    f"Holdout rows: {int(payload.get('dataset_rows', 0))} · positive rate: {float(payload.get('positive_rate', 0.0)):.4f}",
+                    cls="mt-2 text-xs text-slate-400",
+                ),
+                P(
+                    "Operational widgets above explain what the engine is doing now; these offline metrics explain whether the XGBoost wall is actually trustworthy.",
+                    cls="mt-4 text-xs text-slate-400",
+                ),
+            ),
+        ),
+    )
+
+
 def render_transaction_result(label: str, result: dict, payload: dict[str, Any]) -> Any:
     return Div(
         id="simulation-results",
@@ -423,6 +737,24 @@ def render_transaction_result(label: str, result: dict, payload: dict[str, Any])
 def _dashboard_core() -> Any:
     return Div(id="sentinel-simulation-widget", cls="w-full")(
         _kpi_panel(),
+        Div(
+            id="enterprise-snapshot",
+            cls="mt-8",
+            hx_get=_p("/enterprise-snapshot"),
+            hx_trigger="load, every 15s",
+            hx_swap="innerHTML",
+        )(
+            P("Loading enterprise snapshot…", cls="text-sm text-slate-500")
+        ),
+        Div(
+            id="xgb-eval-snapshot",
+            cls="mt-8",
+            hx_get=_p("/xgb-eval-snapshot"),
+            hx_trigger="load, every 45s",
+            hx_swap="innerHTML",
+        )(
+            P("Loading XGBoost evaluation…", cls="text-sm text-slate-500")
+        ),
         Div(id="stream-controls-slot")(_stream_controls(running=False)),
         _stream_boot_loader(),
         Div(cls="mt-6")(
@@ -483,6 +815,19 @@ def dashboard_embed():
     """
     fragment = Div(cls="w-full")(_embed_assets(), _dashboard_core())
     return HTMLResponse(content=to_xml(fragment), media_type="text/html")
+
+
+@rt("/enterprise-snapshot")
+def enterprise_snapshot():
+    stats = _fetch_backend_json("/api/stats")
+    recent = _fetch_backend_json("/api/analytics/recent?limit=5")
+    return _html_response(_enterprise_snapshot_panel(stats, recent))
+
+
+@rt("/xgb-eval-snapshot")
+def xgb_eval_snapshot():
+    payload = _fetch_backend_json("/api/evaluation/xgb")
+    return _html_response(_xgb_evaluation_panel(payload))
 
 
 # ---------------------------------------------------------------------------
