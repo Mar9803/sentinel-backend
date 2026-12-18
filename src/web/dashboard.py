@@ -17,8 +17,16 @@ from fasthtml.common import *
 from starlette.responses import HTMLResponse
 
 from src.engine.wrapper import FraudWrapper
-from src.web.stream_generator import TransactionStreamGenerator
-from src.web.stream_metrics import stream_metrics
+from src.web.scenarios import (
+    SCENARIO_ORDER,
+    WALLS,
+    build_scenario,
+    lab_sentence,
+    stream_sentence,
+    winning_wall,
+)
+from src.web.stream_generator import TICK_SECONDS, lab_session
+from src.web.stream_metrics import StreamMetrics
 
 # Host backend per HTMX quando la dashboard è embeddata in Astro (:4321).
 # Path relativi risolverebbero sulla origine della pagina host → richieste sulla porta sbagliata.
@@ -72,6 +80,54 @@ HTMX_INDICATOR_CSS = Style(
     #sentinel-simulation-widget .sentinel-btn-outline:hover {
       background-color: #64748b;
     }
+
+    #sentinel-simulation-widget .sentinel-wall {
+      border: 1px solid #64748b;
+      background-color: #1e293b;
+      color: #e2e8f0;
+      opacity: 0.45;
+    }
+    #sentinel-simulation-widget .sentinel-wall.is-on {
+      opacity: 1;
+      border-color: #34d399;
+      background-color: #064e3b;
+      color: #ecfdf5;
+    }
+    #sentinel-simulation-widget .sentinel-wall-kicker {
+      color: #94a3b8;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    #sentinel-simulation-widget .sentinel-wall.is-on .sentinel-wall-kicker {
+      color: #a7f3d0;
+    }
+    #sentinel-simulation-widget .sentinel-wall-title {
+      color: #f8fafc;
+      font-size: 1.125rem;
+      font-weight: 800;
+    }
+    #sentinel-simulation-widget .sentinel-wall-score {
+      margin-top: 0.75rem;
+      font-size: 1.5rem;
+      font-weight: 800;
+      color: #cbd5e1;
+    }
+    #sentinel-simulation-widget .sentinel-wall.is-on .sentinel-wall-score {
+      color: #a7f3d0;
+    }
+    #sentinel-simulation-widget .sentinel-sentence {
+      margin-top: 1rem;
+      color: #f8fafc;
+      font-size: 1rem;
+      line-height: 1.6;
+    }
+    #sentinel-simulation-widget .sentinel-quiet {
+      color: #94a3b8;
+      font-size: 0.8rem;
+      line-height: 1.5;
+    }
     """
 )
 
@@ -85,7 +141,6 @@ dashboard_app, rt = fast_app(
     title="SentinelGraph Live Simulation",
 )
 
-stream_generator = TransactionStreamGenerator()
 fraud_wrapper = FraudWrapper()
 
 
@@ -139,26 +194,48 @@ def _kpi_card(kpi_id: str, label: str, value: str, accent: str) -> Any:
     )
 
 
-def _kpi_panel() -> Any:
-    m = stream_metrics
+def _pct_text(value: float | None) -> str:
+    if value is None:
+        return "—"
+    return f"{value:.1f}%"
+
+
+def _kpi_panel(metrics: StreamMetrics | None = None) -> Any:
+    m = metrics or StreamMetrics()
     return Div(
         id="kpi-panel",
-        cls="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4",
+        cls="mb-6",
         hx_swap_oob="true",
     )(
-        _kpi_card("kpi-analyzed", "Transactions analyzed", str(m.transactions_analyzed), "text-slate-100"),
-        _kpi_card(
-            "kpi-losses-avoided",
-            "Losses avoided",
-            f"€ {m.losses_avoided_eur:,.2f}",
-            KPI_GAINS_CLS,
+        Div(cls="grid grid-cols-2 gap-3 md:grid-cols-4")(
+            _kpi_card("kpi-analyzed", "Rows in this feed", str(m.transactions_analyzed), "text-slate-100"),
+            _kpi_card(
+                "kpi-vanity-accuracy",
+                "Always legitimate",
+                _pct_text(m.always_accuracy_pct),
+                "text-amber-300",
+            ),
+            _kpi_card(
+                "kpi-damages",
+                "Missed fraud",
+                f"€ {m.missed_fraud_eur:,.2f}",
+                "text-red-400",
+            ),
+            _kpi_card(
+                "kpi-friction",
+                "Friction",
+                f"€ {m.friction_eur:,.2f}",
+                "text-amber-300",
+            ),
         ),
-        _kpi_card("kpi-damages", "Losses incurred", f"€ {m.damages_eur:,.2f}", "text-red-400"),
-        _kpi_card(
-            "kpi-vanity-accuracy",
-            "Vanity accuracy",
-            f"{m.vanity_accuracy_pct:.1f}%",
-            "text-amber-300",
+        P(
+            (
+                f"Pipeline correct {_pct_text(m.pipeline_accuracy_pct)}. "
+                f"Losses avoided € {m.losses_avoided_eur:,.2f}. "
+                "Counted on these ticks. In the file about 0.17% of rows are fraud; "
+                "this feed shows one fraud in every nine draws."
+            ),
+            cls="sentinel-quiet mt-3",
         ),
     )
 
@@ -287,6 +364,109 @@ def _enterprise_snapshot_panel(stats: dict[str, Any], recent_payload: dict[str, 
     )
 
 
+def _scenario_button(kind: str, title: str, hint: str) -> Any:
+    return Button(
+        P(title, cls="text-sm font-semibold text-slate-100"),
+        P(hint, cls="mt-1 text-xs font-normal text-slate-300"),
+        type="button",
+        cls=BTN_OUTLINE_CLS + " text-left",
+        hx_post=_p(f"/scenario/{kind}"),
+        hx_target="#scenario-stage",
+        hx_swap="innerHTML",
+        hx_indicator="#scenario-loading",
+    )
+
+
+def _wall_card(wall_id: str, title: str, hint: str, score: str, lit: bool) -> Any:
+    state = "is-on" if lit else ""
+    score_cls = "sentinel-wall-score"
+    return Div(cls=f"sentinel-wall rounded-xl p-4 {state}")(
+        P(hint, cls="sentinel-wall-kicker"),
+        P(title, cls="sentinel-wall-title mt-2"),
+        P(score, cls=score_cls),
+        P("Decided" if lit else "Off", cls="mt-2 text-xs font-semibold uppercase tracking-wide"),
+    )
+
+
+def _format_wall_score(value: float | None) -> str:
+    if value is None:
+        return "not consulted"
+    return f"{value:.2f}"
+
+
+def _scenario_stage(
+    result: dict[str, Any] | None,
+    payload: dict[str, Any] | None = None,
+    sentence: str | None = None,
+) -> Any:
+    winner = winning_wall(result) if result else "none"
+    models = (result or {}).get("models") or {}
+    rules = (result or {}).get("rules") or {}
+    scores = {
+        "rules": _format_wall_score(float(rules["score"])) if result and "score" in rules else "—",
+        "xgb": _format_wall_score(models.get("xgb")) if result else "—",
+        "autoencoder": _format_wall_score(models.get("autoencoder")) if result else "—",
+    }
+    cards = [
+        _wall_card(wall_id, title, hint, scores[wall_id], lit=(wall_id == winner))
+        for wall_id, title, hint in WALLS
+    ]
+    if result is None:
+        sentence = sentence or "Pick an attack. One click sends a single transaction through the three walls."
+        meta = ""
+    else:
+        if sentence is None:
+            sentence = "No wall crossed its line. On this transaction the lab still says legitimate."
+        amount = float((payload or {}).get("amount", 0.0))
+        decision = result.get("decision", "PASS")
+        if (payload or {}).get("source") == "card-file":
+            meta = f"{decision} · card file · € {amount:,.2f}"
+        else:
+            country = (payload or {}).get("country", "--")
+            meta = f"{decision} · {country} · € {amount:,.2f}"
+
+    return Div()(
+        Div(cls="grid grid-cols-3 gap-3")(*cards),
+        P(sentence, cls="sentinel-sentence"),
+        P(meta, cls="mt-2 font-mono text-xs text-slate-400") if meta else "",
+    )
+
+
+def _scenario_lab() -> Any:
+    return Div(id="scenario-lab", cls="mb-10")(
+        P("First screen", cls=KPI_LABEL_CLS),
+        H2("Three attacks", cls="mt-2 text-2xl font-black text-slate-100"),
+        P(
+            "One click, one transaction. The wall that decides lights up. The other two stay dark.",
+            cls="mt-2 max-w-2xl text-sm text-slate-300",
+        ),
+        Div(cls="mt-5 flex flex-wrap gap-3")(
+            _scenario_button(SCENARIO_ORDER[0], "Financial engineer", "A fraud row from the card file"),
+            _scenario_button(SCENARIO_ORDER[1], "Zero-day", "The fraud this model scores lowest"),
+            _scenario_button(SCENARIO_ORDER[2], "Clumsy clone", "Rome, then Singapore, five minutes later. Not in the file."),
+        ),
+        Div(
+            id="scenario-loading",
+            cls="htmx-indicator mt-4 text-sm font-semibold text-slate-300",
+        )("Scoring the transaction…"),
+        Div(id="scenario-stage", cls="mt-6")(_scenario_stage(None)),
+    )
+
+
+def _run_lab_scenario(kind: str) -> HTMLResponse:
+    if kind not in SCENARIO_ORDER:
+        return _html_response(P("Unknown scenario.", cls="text-sm text-red-300"))
+
+    seeds, payload = build_scenario(kind)
+    for seed in seeds:
+        fraud_wrapper._store.seed_transaction(**seed)
+    try:
+        result = run_inference(payload)
+    except Exception as exc:
+        return _html_response(P(str(exc), cls="text-sm text-red-300"))
+    return _html_response(_scenario_stage(result, payload, sentence=lab_sentence(kind, result)))
+
+
 def _stream_controls(running: bool) -> Any:
     if running:
         buttons = Div(cls="mt-4 flex flex-wrap gap-3")(
@@ -301,7 +481,7 @@ def _stream_controls(running: bool) -> Any:
                 hx_swap="innerHTML",
             ),
             Span(
-                "Active polling · 1 tick/s",
+                f"Active · one row every {TICK_SECONDS}s",
                 cls="inline-flex items-center rounded-full bg-emerald-900/50 px-3 py-1 text-xs text-emerald-300",
             ),
         )
@@ -327,10 +507,12 @@ def _stream_controls(running: bool) -> Any:
     return Div(
         cls="sentinel-panel-opaque rounded-2xl border border-slate-500 bg-slate-700 p-6",
     )(
-        H2("Live transaction stream", cls=KPI_LABEL_CLS),
+        H2("Live transaction stream", cls="mt-2 text-lg font-black text-slate-100"),
         P(
-            "HTMX polling across 3 walls — Rules, XGBoost, Anomaly Detection.",
-            cls="mt-2 text-sm text-slate-400",
+            "Rows from the 2013 European card-payment file. V1–V28 are anonymized components: "
+            "no country, no account. One row every 3 seconds. "
+            "Each draw is eight legitimate rows and one fraud, shuffled, so a fraud shows up within a few ticks.",
+            cls="mt-2 text-sm text-slate-300",
         ),
         buttons,
     )
@@ -346,7 +528,7 @@ def _transaction_feed_container(running: bool) -> Any:
             id="transaction-feed",
             cls=base_cls,
             hx_get=_p("/stream/tick"),
-            hx_trigger="every 1s",
+            hx_trigger=f"every {TICK_SECONDS}s",
             hx_swap="afterbegin",
             hx_swap_oob="true",
         )()
@@ -786,24 +968,34 @@ def _analytics_panels(*, eager: bool) -> tuple[Any, Any]:
 def _dashboard_core(*, eager_analytics: bool = False) -> Any:
     enterprise, xgb_eval = _analytics_panels(eager=eager_analytics)
     return Div(id="sentinel-simulation-widget", cls="w-full")(
-        _kpi_panel(),
-        enterprise,
-        xgb_eval,
-        Div(id="stream-controls-slot")(_stream_controls(running=False)),
-        _stream_boot_loader(),
-        Div(cls="mt-6")(
-            H3("Transaction feed", cls="text-sm font-bold uppercase tracking-wider text-slate-400"),
-            _transaction_feed_container(running=False),
-        ),
-        Div(cls="mt-10 space-y-4")(
-            _loading_indicator(),
-            Div(id="simulation-results")(
+        _scenario_lab(),
+        Div(cls="mt-2 border-t border-slate-600 pt-8")(
+            P("Second mode", cls=KPI_LABEL_CLS),
+            _kpi_panel(),
+            Div(id="stream-controls-slot")(_stream_controls(running=False)),
+            _stream_boot_loader(),
+            Div(id="stream-stage", cls="mt-6")(
                 P(
-                    "Latest transaction details will appear here after each tick.",
-                    cls="text-center text-sm text-slate-500 py-6",
+                    "Start the feed to see each row light a wall.",
+                    cls="sentinel-quiet",
+                )
+            ),
+            Div(cls="mt-6")(
+                H3("Transaction feed", cls="text-sm font-bold uppercase tracking-wider text-slate-400"),
+                _transaction_feed_container(running=False),
+            ),
+            Div(cls="mt-10 space-y-4")(
+                _loading_indicator(),
+                Div(id="simulation-results")(
+                    P(
+                        "The latest tick lands here.",
+                        cls="text-center text-sm text-slate-500 py-6",
+                    ),
                 ),
             ),
         ),
+        enterprise,
+        xgb_eval,
     )
 
 
@@ -831,12 +1023,34 @@ def dashboard_home():
                         cls="text-3xl font-extrabold text-white md:text-4xl",
                     ),
                     P(
-                        "Continuous stream · HTMX polling · 3 defensive walls",
+                        "Three attacks first. The wall that decides lights up.",
                         cls="mx-auto mt-3 max-w-2xl text-sm text-slate-300",
                     ),
                 ),
             ),
-            Main(cls="container mx-auto px-4 py-10")(_dashboard_core()),
+            Main(cls="container mx-auto px-4 py-10")(
+                _dashboard_core(),
+                Script(
+                    """
+                    function enableSentinelHtmx() {
+                      if (window.htmx) window.htmx.config.selfRequestsOnly = false;
+                      let sid = sessionStorage.getItem("sentinel_lab");
+                      if (!sid) {
+                        sid = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : String(Date.now());
+                        sessionStorage.setItem("sentinel_lab", sid);
+                      }
+                      document.body.addEventListener("htmx:configRequest", function (evt) {
+                        evt.detail.headers["X-Sentinel-Session"] = sid;
+                      });
+                    }
+                    if (document.readyState === 'loading') {
+                      document.addEventListener('DOMContentLoaded', enableSentinelHtmx);
+                    } else {
+                      enableSentinelHtmx();
+                    }
+                    """
+                ),
+            ),
         ),
     )
 
@@ -872,35 +1086,54 @@ def xgb_eval_snapshot():
 # ---------------------------------------------------------------------------
 
 
-def _reinit_fraud_wrapper() -> None:
-    global fraud_wrapper
-    fraud_wrapper = FraudWrapper()
+@rt("/scenario/engineer", methods=["POST"])
+def scenario_engineer():
+    return _run_lab_scenario(SCENARIO_ORDER[0])
+
+
+@rt("/scenario/zero-day", methods=["POST"])
+def scenario_zero_day():
+    return _run_lab_scenario(SCENARIO_ORDER[1])
+
+
+@rt("/scenario/coarse", methods=["POST"])
+def scenario_coarse():
+    return _run_lab_scenario(SCENARIO_ORDER[2])
+
+
+def _session_id(request) -> str:
+    return request.headers.get("x-sentinel-session", "")
+
+
+def _stream_stage(result: dict[str, Any], payload: dict[str, Any], sentence: str) -> Any:
+    return Div(id="stream-stage", cls="mt-6", hx_swap_oob="true")(
+        _scenario_stage(result, payload, sentence=sentence)
+    )
 
 
 @rt("/stream/start", methods=["POST"])
-def stream_start():
-    global fraud_wrapper
-
-    stream_metrics.reset()
-    stream_generator.reset()
-    _reinit_fraud_wrapper()
-    stream_generator.start()
+def stream_start(request):
+    session = lab_session(_session_id(request))
+    session.metrics.reset()
+    session.generator.reset()
+    session.generator.start()
 
     return _html_response(
         _stream_controls(running=True),
-        _kpi_panel(),
+        _kpi_panel(session.metrics),
         _transaction_feed_container(running=True),
     )
 
 
 @rt("/stream/tick", methods=["GET"])
-def stream_tick():
-    if not stream_generator.is_running:
+def stream_tick(request):
+    session = lab_session(_session_id(request))
+    if not session.generator.is_running:
         return HTMLResponse("", media_type="text/html")
 
-    payload = stream_generator.next_transaction()
+    payload = session.generator.next_transaction()
     meta = payload.get("_stream_meta", {})
-    profile = meta.get("profile", "unknown")
+    is_fraud = bool(meta.get("is_fraud"))
     label = meta.get("label", "Live")
 
     try:
@@ -908,30 +1141,35 @@ def stream_tick():
     except Exception as exc:
         return _html_response(
             Div(cls="rounded-lg bg-red-900/50 p-3 text-red-200 text-sm")(str(exc)),
-            _kpi_panel(),
+            _kpi_panel(session.metrics),
         )
 
-    stream_metrics.apply_tick(
+    session.metrics.apply_tick(
         amount=float(payload.get("amount", 0)),
         decision=result.get("decision", "PASS"),
-        profile=profile,
+        is_fraud=is_fraud,
     )
 
     clean = _clean_payload(payload)
     return _html_response(
         _feed_row(payload, result),
-        _kpi_panel(),
+        _kpi_panel(session.metrics),
+        _stream_stage(result, clean, stream_sentence(result, is_fraud=is_fraud)),
         render_transaction_result(label, result, clean),
     )
 
 
 @rt("/stream/stop", methods=["POST"])
-def stream_stop():
-    stream_generator.stop()
-    stream_metrics.reset()
+def stream_stop(request):
+    session = lab_session(_session_id(request))
+    session.generator.stop()
+    session.metrics.reset()
 
     return _html_response(
         _stream_controls(running=False),
-        _kpi_panel(),
+        _kpi_panel(session.metrics),
         _transaction_feed_container(running=False),
+        Div(id="stream-stage", cls="mt-6", hx_swap_oob="true")(
+            P("Feed stopped.", cls="sentinel-quiet")
+        ),
     )

@@ -56,6 +56,14 @@ class XGBoostScorer:
         fraud_class_index = _fraud_class_index(self._pipeline)
         return float(proba[fraud_class_index])
 
+    def score_dataframe(self, frame: pd.DataFrame) -> np.ndarray:
+        """P(frode) per ogni riga. Le colonne devono includere quelle del modello."""
+        if not self.is_loaded or self._pipeline is None:
+            raise RuntimeError("Modello XGBoost non disponibile")
+        X = frame[self._feature_columns]
+        proba = self._pipeline.predict_proba(X)
+        return proba[:, _fraud_class_index(self._pipeline)]
+
     def _build_feature_row(self, transaction: dict) -> dict[str, Any]:
         row: dict[str, Any] = {col: 0.0 for col in self._feature_columns}
 

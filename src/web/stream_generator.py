@@ -1,61 +1,30 @@
-"""
-Generatore di transazioni dinamiche per la simulazione a flusso continuo Sentinel.
-"""
+"""Stream di righe reali dal file delle carte, uno stato per sessione."""
 
 from __future__ import annotations
 
+import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from enum import Enum
-from pathlib import Path
 from typing import Any
 
-import pandas as pd
+import numpy as np
 
-DATA_PATH = Path(__file__).resolve().parents[2] / "data" / "creditcard.csv"
-COARSE_USER_ID = "user-coarse"
+from src.web.card_data import LEGIT_PER_FRAUD, draw_positions, load_frame, payload_from_row
+from src.web.stream_metrics import StreamMetrics
 
-
-class StreamProfile(str, Enum):
-    LEGITIMATE = "legitimate"
-    SOPHISTICATED_FRAUD = "sophisticated_fraud"
-    ZERO_DAY = "zero_day"
-    COARSE_ATTACK = "coarse_attack"
-
-
-@dataclass
-class StreamConfig:
-    interval_ms: int = 1000
-    profiles: tuple[StreamProfile, ...] = (
-        StreamProfile.LEGITIMATE,
-        StreamProfile.LEGITIMATE,
-        StreamProfile.SOPHISTICATED_FRAUD,
-        StreamProfile.ZERO_DAY,
-        StreamProfile.COARSE_ATTACK,
-    )
-
-
-def _load_fraud_v_features() -> dict[str, float]:
-    try:
-        df = pd.read_csv(DATA_PATH)
-        row = df.loc[df["Class"] == 1].iloc[0]
-        return {f"V{i}": float(row[f"V{i}"]) for i in range(1, 29)}
-    except Exception:
-        return {f"V{i}": float((i % 7) * 1.8 - 4.0) for i in range(1, 29)}
-
-
-FRAUD_V_FEATURES = _load_fraud_v_features()
-ZERO_DAY_V_FEATURES = {f"V{i}": float((i % 11) * 0.85 - 3.2) for i in range(1, 29)}
+TICK_SECONDS = 3
+_SESSION_TTL_SECONDS = 20 * 60
+_SESSION_CAP = 200
 
 
 class TransactionStreamGenerator:
-    def __init__(self, config: StreamConfig | None = None) -> None:
-        self.config = config or StreamConfig()
+    def __init__(self) -> None:
         self._tick = 0
-        self._clock = datetime.now(timezone.utc)
+        self._clock = datetime(2013, 9, 2, tzinfo=timezone.utc)
         self._running = False
-        self._coarse_primed = False
+        self._deck: list[int] = []
+        self._rng = np.random.default_rng()
 
     @property
     def is_running(self) -> bool:
@@ -69,79 +38,57 @@ class TransactionStreamGenerator:
 
     def reset(self) -> None:
         self._tick = 0
-        self._clock = datetime.now(timezone.utc)
+        self._clock = datetime(2013, 9, 2, tzinfo=timezone.utc)
         self._running = False
-        self._coarse_primed = False
+        self._deck = []
+        self._rng = np.random.default_rng()
 
     def next_transaction(self) -> dict[str, Any]:
+        frame = load_frame()
+        if not self._deck:
+            self._deck = draw_positions(self._rng)
+        position = self._deck.pop()
+        row = frame.iloc[position]
         self._tick += 1
-        self._clock += timedelta(seconds=self.config.interval_ms / 1000)
-        profile = self._pick_profile()
-        tx_id = f"stream-{uuid.uuid4().hex[:12]}"
-
-        builders = {
-            StreamProfile.LEGITIMATE: self._build_legitimate,
-            StreamProfile.SOPHISTICATED_FRAUD: self._build_sophisticated_fraud,
-            StreamProfile.ZERO_DAY: self._build_zero_day,
-            StreamProfile.COARSE_ATTACK: self._build_coarse_attack,
-        }
-        payload = builders[profile](tx_id)
+        self._clock += timedelta(seconds=TICK_SECONDS)
+        is_fraud = int(row["Class"]) == 1
+        user_id = f"card-{self._tick}-{uuid.uuid4().hex[:6]}"
+        payload = payload_from_row(
+            row,
+            transaction_id=f"card-{uuid.uuid4().hex[:10]}",
+            user_id=user_id,
+            source="card-file",
+        )
+        payload["timestamp"] = self._clock.replace(hour=int(row["hour"]) % 24)
         payload["_stream_meta"] = {
             "tick": self._tick,
-            "profile": profile.value,
-            "label": profile.value.replace("_", " ").title(),
+            "is_fraud": is_fraud,
+            "label": "Fraud in the file" if is_fraud else "Legitimate in the file",
+            "draws": LEGIT_PER_FRAUD + 1,
         }
         return payload
 
-    def _pick_profile(self) -> StreamProfile:
-        profiles = self.config.profiles
-        return profiles[(self._tick - 1) % len(profiles)]
 
-    def _build_legitimate(self, tx_id: str) -> dict[str, Any]:
-        return {
-            "transaction_id": tx_id,
-            "user_id": f"user-legit-{self._tick % 3}",
-            "amount": round(35.0 + (self._tick % 5) * 4.5, 2),
-            "country": "IT",
-            "timestamp": self._clock,
-        }
+@dataclass
+class LabSession:
+    generator: TransactionStreamGenerator = field(default_factory=TransactionStreamGenerator)
+    metrics: StreamMetrics = field(default_factory=StreamMetrics)
+    touched: float = field(default_factory=time.monotonic)
 
-    def _build_sophisticated_fraud(self, tx_id: str) -> dict[str, Any]:
-        payload = {
-            "transaction_id": tx_id,
-            "user_id": "user-fraud-xgb",
-            "amount": 80.0 + (self._tick % 3) * 5,
-            "country": "IT",
-            "timestamp": self._clock,
-        }
-        payload.update(FRAUD_V_FEATURES)
-        return payload
 
-    def _build_zero_day(self, tx_id: str) -> dict[str, Any]:
-        payload = {
-            "transaction_id": tx_id,
-            "user_id": "user-zero-day",
-            "amount": 42.0,
-            "country": "DE",
-            "timestamp": self._clock,
-        }
-        payload.update(ZERO_DAY_V_FEATURES)
-        return payload
+_SESSIONS: dict[str, LabSession] = {}
 
-    def _build_coarse_attack(self, tx_id: str) -> dict[str, Any]:
-        if not self._coarse_primed:
-            self._coarse_primed = True
-            return {
-                "transaction_id": tx_id,
-                "user_id": COARSE_USER_ID,
-                "amount": 45.0,
-                "country": "IT",
-                "timestamp": self._clock,
-            }
-        return {
-            "transaction_id": tx_id,
-            "user_id": COARSE_USER_ID,
-            "amount": 100.0 + self._tick * 2,
-            "country": "SG",
-            "timestamp": self._clock,
-        }
+
+def lab_session(session_id: str) -> LabSession:
+    sid = (session_id or "").strip() or "anonymous"
+    now = time.monotonic()
+    if len(_SESSIONS) > _SESSION_CAP:
+        stale = [key for key, item in _SESSIONS.items() if now - item.touched > _SESSION_TTL_SECONDS]
+        for key in stale:
+            _SESSIONS.pop(key, None)
+    session = _SESSIONS.get(sid)
+    if session is None:
+        session = LabSession()
+        _SESSIONS[sid] = session
+    session.touched = now
+    return session

@@ -1,60 +1,50 @@
-"""Metriche globali del flusso live (in-memory, sessione dashboard)."""
+"""Conteggi del feed, calcolati sulle etichette delle righe mostrate."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from src.web.stream_generator import StreamProfile
-
 
 @dataclass
 class StreamMetrics:
     transactions_analyzed: int = 0
+    always_correct: int = 0
+    pipeline_correct: int = 0
     losses_avoided_eur: float = 0.0
-    damages_eur: float = 0.0
-    vanity_accuracy_pct: float = 100.0
+    missed_fraud_eur: float = 0.0
+    friction_eur: float = 0.0
 
     def reset(self) -> None:
         self.transactions_analyzed = 0
+        self.always_correct = 0
+        self.pipeline_correct = 0
         self.losses_avoided_eur = 0.0
-        self.damages_eur = 0.0
-        self.vanity_accuracy_pct = 100.0
+        self.missed_fraud_eur = 0.0
+        self.friction_eur = 0.0
 
-    def apply_tick(
-        self,
-        *,
-        amount: float,
-        decision: str,
-        profile: str,
-    ) -> None:
+    def apply_tick(self, *, amount: float, decision: str, is_fraud: bool) -> None:
         self.transactions_analyzed += 1
-        is_block = decision == "BLOCK"
-        is_fraud_profile = profile in (
-            StreamProfile.SOPHISTICATED_FRAUD.value,
-            StreamProfile.COARSE_ATTACK.value,
-            StreamProfile.ZERO_DAY.value,
-        )
-
-        if is_block and is_fraud_profile:
+        blocked = decision == "BLOCK"
+        if not is_fraud:
+            self.always_correct += 1
+        if blocked == is_fraud:
+            self.pipeline_correct += 1
+        if blocked and is_fraud:
             self.losses_avoided_eur += amount
-            self.vanity_accuracy_pct = min(100.0, self.vanity_accuracy_pct + 0.8)
+        elif is_fraud:
+            self.missed_fraud_eur += amount
+        elif blocked:
+            self.friction_eur += amount
 
-        elif is_block and profile == StreamProfile.LEGITIMATE.value:
-            self.vanity_accuracy_pct = max(72.0, self.vanity_accuracy_pct - 2.0)
+    def _pct(self, correct: int) -> float | None:
+        if self.transactions_analyzed == 0:
+            return None
+        return 100.0 * correct / self.transactions_analyzed
 
-        elif not is_block and profile == StreamProfile.ZERO_DAY.value:
-            self.damages_eur += amount * 2.5
-            self.vanity_accuracy_pct = max(12.0, self.vanity_accuracy_pct - 18.0)
+    @property
+    def always_accuracy_pct(self) -> float | None:
+        return self._pct(self.always_correct)
 
-        elif not is_block and is_fraud_profile:
-            self.damages_eur += amount
-            self.vanity_accuracy_pct = max(25.0, self.vanity_accuracy_pct - 10.0)
-
-        elif not is_block and profile == StreamProfile.LEGITIMATE.value:
-            self.vanity_accuracy_pct = min(100.0, self.vanity_accuracy_pct + 0.15)
-
-        else:
-            self.vanity_accuracy_pct = max(50.0, self.vanity_accuracy_pct - 0.5)
-
-
-stream_metrics = StreamMetrics()
+    @property
+    def pipeline_accuracy_pct(self) -> float | None:
+        return self._pct(self.pipeline_correct)
