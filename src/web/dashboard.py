@@ -207,6 +207,12 @@ function armSentinelMotion() {
     return root;
   }
 
+  function requestPath(evt) {
+    var elt = evt.detail && evt.detail.elt;
+    if (!elt || !elt.getAttribute) return "";
+    return elt.getAttribute("hx-post") || elt.getAttribute("hx-get") || "";
+  }
+
   function paint(root, pct) {
     var n = Math.max(0, Math.min(100, Math.round(pct)));
     var label = root.querySelector("[data-motion-pct]");
@@ -214,6 +220,32 @@ function armSentinelMotion() {
     if (label) label.textContent = n + "%";
     if (fill) fill.style.width = n + "%";
     root.setAttribute("aria-valuenow", String(n));
+  }
+
+  function curve(root, seconds) {
+    if (root.getAttribute("data-motion-until") === "feed") {
+      return 4 + 90 * (1 - Math.exp(-seconds / 18));
+    }
+    return 6 + 86 * (1 - Math.exp(-seconds / 1.6));
+  }
+
+  function dismiss(root, ok) {
+    if (!root) return;
+    clearInterval(timer);
+    clearTimeout(hold);
+    if (ok) paint(root, 100);
+    setTimeout(function () {
+      root.classList.remove("is-hold");
+      if (!ok) paint(root, 0);
+      if (active === root) active = null;
+    }, ok ? 700 : 0);
+  }
+
+  function bootWaiting() {
+    var boot = document.getElementById("stream-boot-loading");
+    if (!boot || boot.getAttribute("data-motion-until") !== "feed") return null;
+    if (!boot.classList.contains("is-hold")) return null;
+    return boot;
   }
 
   document.body.addEventListener("htmx:beforeRequest", function (evt) {
@@ -224,29 +256,35 @@ function armSentinelMotion() {
     active = root;
     root.classList.add("is-hold");
     started = performance.now();
-    paint(root, 6);
+    paint(root, 4);
     timer = setInterval(function () {
       var t = (performance.now() - started) / 1000;
-      paint(root, 6 + 86 * (1 - Math.exp(-t / 1.6)));
+      paint(root, curve(root, t));
     }, 80);
   });
 
   document.body.addEventListener("htmx:afterRequest", function (evt) {
-    var root = rootFrom(evt) || active;
+    var path = requestPath(evt);
+    if (path.indexOf("/stream/stop") !== -1) {
+      dismiss(document.getElementById("stream-boot-loading"), false);
+      return;
+    }
+    var root = rootFrom(evt);
     if (!root) return;
     var ok = !!(evt.detail && evt.detail.successful);
-    function finish() {
-      clearInterval(timer);
-      if (ok) paint(root, 100);
-      setTimeout(function () {
-        root.classList.remove("is-hold");
-        if (!ok) paint(root, 0);
-        active = null;
-      }, ok ? 600 : 0);
+    if (root.getAttribute("data-motion-until") === "feed") {
+      if (!ok) dismiss(root, false);
+      return;
     }
     var elapsed = performance.now() - started;
-    if (elapsed < 900) hold = setTimeout(finish, 900 - elapsed);
-    else finish();
+    if (ok && elapsed < 900) hold = setTimeout(function () { dismiss(root, true); }, 900 - elapsed);
+    else dismiss(root, ok);
+  });
+
+  document.body.addEventListener("htmx:afterSwap", function () {
+    var boot = bootWaiting();
+    if (!boot) return;
+    if (document.querySelector("#transaction-feed .sentinel-feed-row")) dismiss(boot, true);
   });
 }
 """
@@ -641,7 +679,7 @@ def _transaction_feed_container(running: bool) -> Any:
             id="transaction-feed",
             cls=base_cls,
             hx_get=_p("/stream/tick"),
-            hx_trigger=f"every {TICK_SECONDS}s",
+            hx_trigger=f"load, every {TICK_SECONDS}s",
             hx_swap="afterbegin",
             hx_swap_oob="true",
         )()
@@ -670,7 +708,7 @@ def _feed_row(payload: dict[str, Any], result: dict[str, Any]) -> Any:
         + ("bg-red-600 text-white" if is_block else "bg-emerald-600 text-white")
     )
 
-    return Div(cls=row_cls)(
+    return Div(cls=row_cls + " sentinel-feed-row")(
         Div(cls="flex flex-wrap items-center justify-between gap-2")(
             Div(cls="flex items-center gap-2")(
                 Span(decision, cls=badge_cls),
@@ -738,7 +776,10 @@ def _loading_indicator() -> Any:
     )
 
 
-def _motion_panel(panel_id: str, caption: str) -> Any:
+def _motion_panel(panel_id: str, caption: str, *, until: str | None = None) -> Any:
+    extra: dict[str, str] = {}
+    if until:
+        extra["data_motion_until"] = until
     return Div(
         id=panel_id,
         cls="sentinel-motion htmx-indicator",
@@ -747,6 +788,7 @@ def _motion_panel(panel_id: str, caption: str) -> Any:
         aria_valuemin="0",
         aria_valuemax="100",
         aria_valuenow="0",
+        **extra,
     )(
         ft("l-grid", size="60", speed="1.4", color="#34d399"),
         Div(cls="sentinel-motion-copy")(
@@ -762,7 +804,11 @@ def _motion_panel(panel_id: str, caption: str) -> Any:
 
 
 def _stream_boot_loader() -> Any:
-    return _motion_panel("stream-boot-loading", "The feed is waking up")
+    return _motion_panel(
+        "stream-boot-loading",
+        "Waking the server. The bar stays up until the first transaction.",
+        until="feed",
+    )
 
 
 def _serialize_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1262,7 +1308,7 @@ def stream_tick(request):
         result = run_inference(payload)
     except Exception as exc:
         return _html_response(
-            Div(cls="rounded-lg bg-red-900/50 p-3 text-red-200 text-sm")(str(exc)),
+            Div(cls="sentinel-feed-row rounded-lg bg-red-900/50 p-3 text-red-200 text-sm")(str(exc)),
             _kpi_panel(session.metrics),
         )
 
