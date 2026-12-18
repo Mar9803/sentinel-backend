@@ -128,6 +128,54 @@ HTMX_INDICATOR_CSS = Style(
       font-size: 0.8rem;
       line-height: 1.5;
     }
+
+    #sentinel-simulation-widget .sentinel-motion {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      margin-top: 1rem;
+      max-width: 28rem;
+      opacity: 0;
+      max-height: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    #sentinel-simulation-widget .sentinel-motion.htmx-request,
+    #sentinel-simulation-widget .sentinel-motion.is-hold {
+      opacity: 1;
+      max-height: 5.5rem;
+      overflow: visible;
+    }
+    #sentinel-simulation-widget .sentinel-motion-copy {
+      min-width: 0;
+      flex: 1;
+    }
+    #sentinel-simulation-widget .sentinel-motion-label {
+      color: #a7f3d0;
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+    #sentinel-simulation-widget .sentinel-motion-pct {
+      color: #ecfdf5;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.875rem;
+      font-weight: 700;
+    }
+    #sentinel-simulation-widget .sentinel-motion-track {
+      margin-top: 0.45rem;
+      height: 0.55rem;
+      width: 100%;
+      overflow: hidden;
+      border-radius: 999px;
+      background-color: #1e293b;
+    }
+    #sentinel-simulation-widget .sentinel-motion-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background-color: #34d399;
+      transition: width 80ms linear;
+    }
     """
 )
 
@@ -135,8 +183,76 @@ BTN_OUTLINE_CLS = "sentinel-btn-outline bg-slate-600 hover:bg-slate-500"
 KPI_LABEL_CLS = "sentinel-kpi-label text-xs font-bold uppercase tracking-wider text-slate-400"
 KPI_GAINS_CLS = "sentinel-kpi-gains"
 
+LDRS_GRID = Script(
+    src="https://cdn.jsdelivr.net/npm/ldrs/dist/auto/grid.js",
+    type="module",
+)
+
+MOTION_JS = """
+function armSentinelMotion() {
+  if (window.__sentinelMotion) return;
+  window.__sentinelMotion = true;
+  var timer = null;
+  var hold = null;
+  var active = null;
+  var started = 0;
+
+  function rootFrom(evt) {
+    var elt = evt.detail && evt.detail.elt;
+    if (!elt || !elt.getAttribute) return null;
+    var sel = elt.getAttribute("hx-indicator");
+    if (!sel) return null;
+    var root = document.querySelector(sel);
+    if (!root || !root.classList.contains("sentinel-motion")) return null;
+    return root;
+  }
+
+  function paint(root, pct) {
+    var n = Math.max(0, Math.min(100, Math.round(pct)));
+    var label = root.querySelector("[data-motion-pct]");
+    var fill = root.querySelector("[data-motion-fill]");
+    if (label) label.textContent = n + "%";
+    if (fill) fill.style.width = n + "%";
+    root.setAttribute("aria-valuenow", String(n));
+  }
+
+  document.body.addEventListener("htmx:beforeRequest", function (evt) {
+    var root = rootFrom(evt);
+    if (!root) return;
+    clearInterval(timer);
+    clearTimeout(hold);
+    active = root;
+    root.classList.add("is-hold");
+    started = performance.now();
+    paint(root, 6);
+    timer = setInterval(function () {
+      var t = (performance.now() - started) / 1000;
+      paint(root, 6 + 86 * (1 - Math.exp(-t / 1.6)));
+    }, 80);
+  });
+
+  document.body.addEventListener("htmx:afterRequest", function (evt) {
+    var root = rootFrom(evt) || active;
+    if (!root) return;
+    var ok = !!(evt.detail && evt.detail.successful);
+    function finish() {
+      clearInterval(timer);
+      if (ok) paint(root, 100);
+      setTimeout(function () {
+        root.classList.remove("is-hold");
+        if (!ok) paint(root, 0);
+        active = null;
+      }, ok ? 600 : 0);
+    }
+    var elapsed = performance.now() - started;
+    if (elapsed < 900) hold = setTimeout(finish, 900 - elapsed);
+    else finish();
+  });
+}
+"""
+
 dashboard_app, rt = fast_app(
-    hdrs=(TAILWIND_CDN, HTMX_INDICATOR_CSS),
+    hdrs=(TAILWIND_CDN, LDRS_GRID, HTMX_INDICATOR_CSS),
     pico=False,
     title="SentinelGraph Live Simulation",
 )
@@ -445,10 +561,7 @@ def _scenario_lab() -> Any:
             _scenario_button(SCENARIO_ORDER[1], "Zero-day", "The fraud this model scores lowest"),
             _scenario_button(SCENARIO_ORDER[2], "Clumsy clone", "Rome, then Singapore, five minutes later. Not in the file."),
         ),
-        Div(
-            id="scenario-loading",
-            cls="htmx-indicator mt-4 text-sm font-semibold text-slate-300",
-        )("Scoring the transaction…"),
+        _motion_panel("scenario-loading", "The walls are scoring this transaction"),
         Div(id="scenario-stage", cls="mt-6")(_scenario_stage(None)),
     )
 
@@ -625,24 +738,31 @@ def _loading_indicator() -> Any:
     )
 
 
-def _stream_boot_loader() -> Any:
+def _motion_panel(panel_id: str, caption: str) -> Any:
     return Div(
-        id="stream-boot-loading",
-        cls=(
-            "htmx-indicator rounded-xl border border-slate-600/60 "
-            "bg-slate-800/90 px-4 py-3 shadow-md"
-        ),
+        id=panel_id,
+        cls="sentinel-motion htmx-indicator",
+        role="progressbar",
+        aria_label=caption,
+        aria_valuemin="0",
+        aria_valuemax="100",
+        aria_valuenow="0",
     )(
-        Div(cls="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4")(
-            P(
-                "Request sent — waking up the anti-fraud engine…",
-                cls="text-sm font-medium text-emerald-300 sm:shrink-0",
+        ft("l-grid", size="60", speed="1.4", color="#34d399"),
+        Div(cls="sentinel-motion-copy")(
+            Div(cls="flex items-center justify-between gap-3")(
+                Span(caption, cls="sentinel-motion-label"),
+                Span("0%", cls="sentinel-motion-pct", data_motion_pct="1"),
             ),
-            Div(cls="h-2.5 min-w-[120px] flex-1 overflow-hidden rounded-full bg-gray-700")(
-                Div(cls="h-full w-full rounded-full bg-emerald-400 animate-pulse"),
+            Div(cls="sentinel-motion-track")(
+                Div(cls="sentinel-motion-fill", data_motion_fill="1"),
             ),
         ),
     )
+
+
+def _stream_boot_loader() -> Any:
+    return _motion_panel("stream-boot-loading", "The feed is waking up")
 
 
 def _serialize_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1031,7 +1151,8 @@ def dashboard_home():
             Main(cls="container mx-auto px-4 py-10")(
                 _dashboard_core(),
                 Script(
-                    """
+                    MOTION_JS
+                    + """
                     function enableSentinelHtmx() {
                       if (window.htmx) window.htmx.config.selfRequestsOnly = false;
                       let sid = sessionStorage.getItem("sentinel_lab");
@@ -1042,6 +1163,7 @@ def dashboard_home():
                       document.body.addEventListener("htmx:configRequest", function (evt) {
                         evt.detail.headers["X-Sentinel-Session"] = sid;
                       });
+                      armSentinelMotion();
                     }
                     if (document.readyState === 'loading') {
                       document.addEventListener('DOMContentLoaded', enableSentinelHtmx);
