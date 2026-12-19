@@ -998,14 +998,22 @@ def _shap_panel(items: list[dict[str, Any]]) -> Any:
 
     return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
         H4("SHAP explainability", cls=KPI_LABEL_CLS),
-        P("Mean absolute SHAP impact for top XGBoost features on the offline holdout sample.", cls="mt-2 text-xs text-slate-400"),
+        P("Mean absolute SHAP impact for top XGBoost features on the later temporal holdout sample.", cls="mt-2 text-xs text-slate-400"),
         Div(cls="mt-4 space-y-3")(*bars),
     )
 
 
 def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
     threshold_rows = payload.get("threshold_analysis") or []
-    best_threshold = max(threshold_rows, key=lambda row: row.get("f1", 0.0)) if threshold_rows else None
+    live_threshold = float(payload.get("threshold", 0.7))
+    live_row = next(
+        (
+            row
+            for row in threshold_rows
+            if abs(float(row.get("threshold", -1.0)) - live_threshold) < 1e-9
+        ),
+        None,
+    )
     note = payload.get("note")
 
     return Div(cls="rounded-2xl border border-slate-500 bg-slate-800/90 p-6")(
@@ -1013,7 +1021,7 @@ def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
             Div()(
                 H3("XGBoost evaluation", cls="text-lg font-black text-slate-100"),
                 P(
-                    "Offline holdout metrics explain model quality; operational analytics explain live behavior.",
+                    "Temporal holdout metrics explain model quality; operational analytics explain live behavior.",
                     cls="mt-2 text-sm text-slate-400",
                 ),
             ),
@@ -1030,7 +1038,7 @@ def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
             _enterprise_metric_card("PR AUC", f"{float(payload.get('pr_auc', 0.0)):.3f}", "More honest under class imbalance", "text-violet-300"),
         ),
         P(
-            note or "Use this panel to judge model quality without confusing live serving telemetry with holdout evaluation.",
+            note or "Use this panel to judge model quality on later transactions the model did not train on.",
             cls="mt-4 text-sm text-slate-400",
         ),
         Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
@@ -1039,20 +1047,18 @@ def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
                 H4("Threshold trade-off", cls=KPI_LABEL_CLS),
                 P(
                     (
-                        f"Recommended threshold {best_threshold.get('threshold', 0.5):.2f} "
-                        f"maximizes F1 at {best_threshold.get('f1', 0.0):.3f}."
-                    )
-                    if best_threshold
-                    else "Threshold analysis becomes available after offline evaluation.",
+                        f"Live wall threshold {live_threshold:.2f} · "
+                        f"F1 {float(payload.get('f1', 0.0)):.3f}."
+                    ),
                     cls="mt-3 text-sm text-slate-300",
                 ),
                 P(
                     (
-                        f"FP rate {best_threshold.get('false_positive_rate', 0.0):.3f} · "
-                        f"FN rate {best_threshold.get('false_negative_rate', 0.0):.3f}"
+                        f"FP rate {float(live_row.get('false_positive_rate', 0.0)):.3f} · "
+                        f"FN rate {float(live_row.get('false_negative_rate', 0.0)):.3f}"
                     )
-                    if best_threshold
-                    else "Fraud projects should reason explicitly about false positives vs false negatives.",
+                    if live_row
+                    else "The curve shows how F1 moves if the wall threshold changes.",
                     cls="mt-2 text-xs text-slate-400",
                 ),
                 _curve_chart(
@@ -1079,7 +1085,20 @@ def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
                     cls="mt-3 text-sm text-slate-300",
                 ),
                 P(
-                    f"Holdout rows: {int(payload.get('dataset_rows', 0))} · positive rate: {float(payload.get('positive_rate', 0.0)):.4f}",
+                    (
+                        f"Train rows: {int(payload.get('train_rows', 0))} · "
+                        f"holdout rows: {int(payload.get('dataset_rows', 0))} · "
+                        f"holdout fraud rate: {float(payload.get('positive_rate', 0.0)):.4f}"
+                    ),
+                    cls="mt-2 text-xs text-slate-400",
+                ),
+                P(
+                    (
+                        f"Time cutoff: {float(payload['time_cutoff']):.0f}s from the first transaction. "
+                        "Train is strictly earlier; holdout starts at the cutoff."
+                    )
+                    if payload.get("time_cutoff") is not None
+                    else "Temporal split metadata appears after the next training run.",
                     cls="mt-2 text-xs text-slate-400",
                 ),
                 P(

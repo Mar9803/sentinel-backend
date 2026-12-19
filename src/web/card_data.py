@@ -58,8 +58,24 @@ def draw_positions(rng: np.random.Generator) -> list[int]:
     return [int(index) for index in drawn]
 
 
+def _temporal_cutoff() -> float | None:
+    """Cutoff salvato nel modello, se XGBoost è stato addestrato sullo split temporale."""
+    import joblib
+
+    model_path = Path(__file__).resolve().parents[2] / "models" / "xgb_sentinel_v1.pkl"
+    if not model_path.exists():
+        return None
+    artifact = joblib.load(model_path)
+    if not isinstance(artifact, dict):
+        return None
+    split = artifact.get("split") or {}
+    if split.get("method") != "temporal" or split.get("time_cutoff") is None:
+        return None
+    return float(split["time_cutoff"])
+
+
 def fraud_catalog() -> dict[str, Any]:
-    """La frode a score massimo e quella a score minimo, sul modello già fit."""
+    """Frode nota a score massimo sul train, e frode a score minimo sul holdout."""
     global _CATALOG
     if _CATALOG is not None:
         return _CATALOG
@@ -69,14 +85,27 @@ def fraud_catalog() -> dict[str, Any]:
 
             frame = load_frame()
             fraud = frame.loc[frame["Class"] == 1]
-            scores = XGBoostScorer().score_dataframe(fraud)
-            high = int(np.argmax(scores))
-            low = int(np.argmin(scores))
+            cutoff = _temporal_cutoff()
+            if cutoff is None:
+                seen = fraud
+                unseen = fraud
+            else:
+                seen = fraud.loc[fraud["Time"] < cutoff]
+                unseen = fraud.loc[fraud["Time"] >= cutoff]
+                if seen.empty:
+                    seen = fraud
+                if unseen.empty:
+                    unseen = fraud
+            scorer = XGBoostScorer()
+            seen_scores = scorer.score_dataframe(seen)
+            unseen_scores = scorer.score_dataframe(unseen)
+            high = int(np.argmax(seen_scores))
+            low = int(np.argmin(unseen_scores))
             _CATALOG = {
-                "engineer": fraud.iloc[high],
-                "lowest": fraud.iloc[low],
-                "lowest_score": float(scores[low]),
-                "highest_score": float(scores[high]),
+                "engineer": seen.iloc[high],
+                "lowest": unseen.iloc[low],
+                "lowest_score": float(unseen_scores[low]),
+                "highest_score": float(seen_scores[high]),
             }
     return _CATALOG
 

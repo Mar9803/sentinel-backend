@@ -18,9 +18,14 @@ def empty_xgb_evaluation(note: str) -> dict[str, Any]:
         "model_name": "xgboost",
         "generated_at": None,
         "note": note,
+        "split_method": "temporal",
+        "train_rows": 0,
         "dataset_rows": 0,
         "positive_rate": 0.0,
-        "threshold": 0.5,
+        "time_cutoff": None,
+        "train_time_max": None,
+        "test_time_min": None,
+        "threshold": 0.7,
         "precision": 0.0,
         "recall": 0.0,
         "f1": 0.0,
@@ -38,7 +43,7 @@ def load_xgb_evaluation(path: str | Path = DEFAULT_EVAL_PATH) -> dict[str, Any]:
     artifact_path = Path(path)
     if not artifact_path.exists():
         return empty_xgb_evaluation(
-            "Run scripts/evaluate_xgb_model.py to generate offline evaluation metrics."
+            "Run scripts/train_and_evaluate_xgb.py to generate temporal holdout metrics."
         )
 
     with artifact_path.open("r", encoding="utf-8") as handle:
@@ -47,9 +52,14 @@ def load_xgb_evaluation(path: str | Path = DEFAULT_EVAL_PATH) -> dict[str, Any]:
     payload.setdefault("status", "ready")
     payload.setdefault("model_name", "xgboost")
     payload.setdefault("generated_at", _utc_iso_now())
+    payload.setdefault("split_method", "temporal")
+    payload.setdefault("train_rows", 0)
     payload.setdefault("dataset_rows", 0)
     payload.setdefault("positive_rate", 0.0)
-    payload.setdefault("threshold", 0.5)
+    payload.setdefault("time_cutoff", None)
+    payload.setdefault("train_time_max", None)
+    payload.setdefault("test_time_min", None)
+    payload.setdefault("threshold", 0.7)
     payload.setdefault("precision", 0.0)
     payload.setdefault("recall", 0.0)
     payload.setdefault("f1", 0.0)

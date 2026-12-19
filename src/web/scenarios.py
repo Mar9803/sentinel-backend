@@ -87,9 +87,8 @@ def lab_sentence(kind: str, result: dict[str, Any]) -> str:
     xgb = models.get("xgb")
     if kind == SCENARIO_ZERO_DAY and winner == WALL_XGB and xgb is not None:
         return (
-            f"This is a real fraud from the card file. The lowest score this XGBoost "
-            f"gives any fraud in that file is {float(xgb):.2f}, and it still clears the line. "
-            "The model was fit on every row, so there is no unseen miss to show yet. "
+            f"This is a real fraud from the later holdout window. The lowest score "
+            f"XGBoost gives any holdout fraud is {float(xgb):.2f}, and it still clears the line. "
             "The autoencoder does not get a turn."
         )
     if kind == SCENARIO_ZERO_DAY and winner == "none":

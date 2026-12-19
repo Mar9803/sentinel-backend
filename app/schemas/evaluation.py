@@ -37,9 +37,14 @@ class XGBoostEvaluationResponse(BaseModel):
     model_name: str = "xgboost"
     generated_at: datetime | None = None
     note: str | None = None
+    split_method: str = "temporal"
+    train_rows: int = 0
     dataset_rows: int = 0
     positive_rate: float = 0.0
-    threshold: float = 0.5
+    time_cutoff: float | None = None
+    train_time_max: float | None = None
+    test_time_min: float | None = None
+    threshold: float = 0.7
     precision: float = 0.0
     recall: float = 0.0
     f1: float = 0.0
