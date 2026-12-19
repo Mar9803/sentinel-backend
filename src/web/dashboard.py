@@ -286,6 +286,22 @@ function armSentinelMotion() {
     if (!boot) return;
     if (document.querySelector("#transaction-feed .sentinel-feed-row")) dismiss(boot, true);
   });
+
+  document.body.addEventListener("htmx:responseError", function (evt) {
+    var elt = evt.detail && evt.detail.elt;
+    var path = "";
+    if (elt && elt.getAttribute) path = elt.getAttribute("hx-post") || elt.getAttribute("hx-get") || "";
+    var text = "The lab request failed. The server did not return a transaction.";
+    if (path.indexOf("/scenario/") !== -1) {
+      var stage = document.getElementById("scenario-stage");
+      if (stage) stage.innerHTML = '<p class="sentinel-sentence">' + text + "</p>";
+    }
+    if (path.indexOf("/stream/") !== -1) {
+      var feed = document.getElementById("transaction-feed");
+      if (feed) feed.innerHTML = '<p class="sentinel-feed-row text-sm text-red-300">' + text + "</p>";
+      dismiss(document.getElementById("stream-boot-loading"), false);
+    }
+  });
 }
 """
 
@@ -608,7 +624,17 @@ def _run_lab_scenario(kind: str) -> HTMLResponse:
     if kind not in SCENARIO_ORDER:
         return _html_response(P("Unknown scenario.", cls="text-sm text-red-300"))
 
-    seeds, payload = build_scenario(kind)
+    try:
+        seeds, payload = build_scenario(kind)
+    except FileNotFoundError:
+        return _html_response(
+            P(
+                "The card file is not on this server, so this attack cannot be read.",
+                cls="sentinel-sentence",
+            )
+        )
+    except Exception as exc:
+        return _html_response(P(str(exc), cls="text-sm text-red-300"))
     for seed in seeds:
         fraud_wrapper._store.seed_transaction(**seed)
     try:
@@ -1299,7 +1325,14 @@ def stream_tick(request):
     if not session.generator.is_running:
         return HTMLResponse("", media_type="text/html")
 
-    payload = session.generator.next_transaction()
+    try:
+        payload = session.generator.next_transaction()
+    except FileNotFoundError:
+        return _html_response(
+            Div(cls="sentinel-feed-row rounded-lg bg-red-900/50 p-3 text-red-200 text-sm")(
+                "The card file is not on this server, so the feed cannot start."
+            )
+        )
     meta = payload.get("_stream_meta", {})
     is_fraud = bool(meta.get("is_fraud"))
     label = meta.get("label", "Live")
