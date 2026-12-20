@@ -178,7 +178,16 @@ def _safe_ratio(numerator: int, denominator: int) -> float:
 def _downsample_points(points: list[dict], max_points: int = 400) -> list[dict]:
     if len(points) <= max_points:
         return points
-    indexes = np.linspace(0, len(points) - 1, max_points).round().astype(int)
+
+    xs = np.array([float(point["x"]) for point in points], dtype=float)
+    ys = np.array([float(point["y"]) for point in points], dtype=float)
+    segment = np.hypot(np.diff(xs), np.diff(ys))
+    distance = np.concatenate([[0.0], np.cumsum(segment)])
+    if float(distance[-1]) <= 0.0:
+        return [points[0], points[-1]]
+
+    targets = np.linspace(0.0, float(distance[-1]), max_points)
+    indexes = np.clip(np.searchsorted(distance, targets, side="left"), 0, len(points) - 1)
     kept: list[dict] = []
     seen: set[int] = set()
     for index in indexes:
@@ -186,6 +195,8 @@ def _downsample_points(points: list[dict], max_points: int = 400) -> list[dict]:
         if position not in seen:
             kept.append(points[position])
             seen.add(position)
+    if kept[-1] is not points[-1]:
+        kept.append(points[-1])
     return kept
 
 

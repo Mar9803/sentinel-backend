@@ -176,6 +176,43 @@ HTMX_INDICATOR_CSS = Style(
       background-color: #34d399;
       transition: width 80ms linear;
     }
+
+    #sentinel-simulation-widget .sentinel-curve {
+      display: block;
+      width: 100%;
+      height: 240px;
+    }
+    #sentinel-simulation-widget .sentinel-curve-axis {
+      stroke: #94a3b8;
+      stroke-width: 1;
+    }
+    #sentinel-simulation-widget .sentinel-curve-grid {
+      stroke: #475569;
+      stroke-width: 0.6;
+    }
+    #sentinel-simulation-widget .sentinel-curve-line {
+      fill: none;
+      stroke: #9bb8d4;
+      stroke-width: 1.7;
+      stroke-linejoin: round;
+      stroke-linecap: round;
+    }
+    #sentinel-simulation-widget .sentinel-curve-tick,
+    #sentinel-simulation-widget .sentinel-curve-label {
+      fill: #94a3b8;
+      font-size: 10px;
+      font-family: ui-sans-serif, system-ui, sans-serif;
+    }
+    html[data-theme="light"] #sentinel-simulation-widget .sentinel-curve-axis {
+      stroke: #64748b;
+    }
+    html[data-theme="light"] #sentinel-simulation-widget .sentinel-curve-grid {
+      stroke: #cbd5e1;
+    }
+    html[data-theme="light"] #sentinel-simulation-widget .sentinel-curve-tick,
+    html[data-theme="light"] #sentinel-simulation-widget .sentinel-curve-label {
+      fill: #475569;
+    }
     """
 )
 
@@ -913,52 +950,97 @@ def _models_grid(models: dict[str, Any] | None) -> Any:
     )
 
 
-def _curve_chart(points: list[dict[str, Any]], title: str, x_label: str, y_label: str) -> Any:
-    if not points:
+def _curve_xy(points: list[dict[str, Any]], *, x_key: str = "x", y_key: str = "y") -> list[tuple[float, float]]:
+    pairs: list[tuple[float, float]] = []
+    for point in points:
+        if x_key not in point or y_key not in point:
+            continue
+        pairs.append((float(point[x_key]), float(point[y_key])))
+    return pairs
+
+
+def _curve_chart(
+    points: list[dict[str, Any]],
+    title: str,
+    x_label: str,
+    y_label: str,
+    *,
+    x_key: str = "x",
+    y_key: str = "y",
+) -> Any:
+    pairs = _curve_xy(points, x_key=x_key, y_key=y_key)
+    if not pairs:
         return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
             H4(title, cls=KPI_LABEL_CLS),
             P("Artifact not generated yet.", cls="mt-3 text-sm text-slate-500"),
         )
 
-    width = 300
-    height = 180
-    padding = 24
+    width = 360
+    height = 230
+    left = 46
+    right = 16
+    top = 14
+    bottom = 42
+    plot_w = width - left - right
+    plot_h = height - top - bottom
 
-    # Downsample dense curves (ROC/PR) so the SVG stays light for embed payloads.
-    step = max(1, len(points) // 120)
-    sampled = points[::step]
-    if sampled[-1] is not points[-1]:
-        sampled = list(sampled) + [points[-1]]
+    sampled = pairs
 
-    xs = [float(point.get("x", 0.0)) for point in sampled]
-    ys = [float(point.get("y", 0.0)) for point in sampled]
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
-    x_span = max(max_x - min_x, 1e-9)
-    y_span = max(max_y - min_y, 1e-9)
+    def _px(value: float) -> float:
+        clipped = min(1.0, max(0.0, value))
+        return left + clipped * plot_w
 
-    coords = []
-    for x, y in zip(xs, ys):
-        px = padding + ((x - min_x) / x_span) * (width - (padding * 2))
-        py = height - padding - ((y - min_y) / y_span) * (height - (padding * 2))
-        coords.append(f"{px:.1f},{py:.1f}")
+    def _py(value: float) -> float:
+        clipped = min(1.0, max(0.0, value))
+        return top + (1.0 - clipped) * plot_h
+
+    coords = [f"{_px(x):.1f},{_py(y):.1f}" for x, y in sampled]
+    ticks = (0.0, 0.5, 1.0)
+    tick_markup = []
+    for tick in ticks:
+        x = _px(tick)
+        y = _py(tick)
+        tick_markup.append(
+            f'<line x1="{x:.1f}" y1="{top + plot_h:.1f}" x2="{x:.1f}" y2="{top + plot_h + 4:.1f}" '
+            f'class="sentinel-curve-axis" />'
+        )
+        tick_markup.append(
+            f'<text x="{x:.1f}" y="{top + plot_h + 16:.1f}" text-anchor="middle" '
+            f'class="sentinel-curve-tick">{tick:.1f}</text>'
+        )
+        tick_markup.append(
+            f'<line x1="{left - 4:.1f}" y1="{y:.1f}" x2="{left:.1f}" y2="{y:.1f}" '
+            f'class="sentinel-curve-axis" />'
+        )
+        tick_markup.append(
+            f'<text x="{left - 8:.1f}" y="{y + 3:.1f}" text-anchor="end" '
+            f'class="sentinel-curve-tick">{tick:.1f}</text>'
+        )
+        if tick not in (0.0, 1.0):
+            tick_markup.append(
+                f'<line x1="{left:.1f}" y1="{y:.1f}" x2="{left + plot_w:.1f}" y2="{y:.1f}" '
+                f'class="sentinel-curve-grid" />'
+            )
+            tick_markup.append(
+                f'<line x1="{x:.1f}" y1="{top:.1f}" x2="{x:.1f}" y2="{top + plot_h:.1f}" '
+                f'class="sentinel-curve-grid" />'
+            )
 
     # Raw SVG: FastHTML's wildcard import does not expose Line/Polyline helpers.
     svg_markup = f"""
-    <svg class="mt-4 h-auto w-full" viewBox="0 0 {width} {height}" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <line x1="{padding}" y1="{height - padding}" x2="{width - padding}" y2="{height - padding}" stroke="#475569" stroke-width="2" />
-      <line x1="{padding}" y1="{padding}" x2="{padding}" y2="{height - padding}" stroke="#475569" stroke-width="2" />
-      <polyline points="{' '.join(coords)}" stroke="#34d399" stroke-width="3" fill="none" />
+    <svg class="sentinel-curve mt-4" viewBox="0 0 {width} {height}" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{title}">
+      <line x1="{left}" y1="{top + plot_h}" x2="{left + plot_w}" y2="{top + plot_h}" class="sentinel-curve-axis" />
+      <line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_h}" class="sentinel-curve-axis" />
+      {''.join(tick_markup)}
+      <polyline points="{' '.join(coords)}" class="sentinel-curve-line" />
+      <text x="{left + plot_w / 2:.1f}" y="{height - 8}" text-anchor="middle" class="sentinel-curve-label">{x_label}</text>
+      <text x="14" y="{top + plot_h / 2:.1f}" text-anchor="middle" transform="rotate(-90 14 {top + plot_h / 2:.1f})" class="sentinel-curve-label">{y_label}</text>
     </svg>
     """
 
     return Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
         H4(title, cls=KPI_LABEL_CLS),
         NotStr(svg_markup),
-        Div(cls="mt-3 flex justify-between text-[11px] text-slate-400")(
-            Span(x_label),
-            Span(y_label),
-        ),
     )
 
 
@@ -1086,6 +1168,30 @@ def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
                     cls="mt-2 text-xs text-slate-400",
                 ),
             ),
+        ),
+        Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
+            _curve_chart(
+                payload.get("roc_curve") or [],
+                "ROC curve",
+                "False positive rate",
+                "True positive rate",
+            ),
+            _curve_chart(
+                payload.get("pr_curve") or [],
+                "Precision-Recall curve",
+                "Recall",
+                "Precision",
+            ),
+        ),
+        Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
+            _curve_chart(
+                payload.get("threshold_analysis") or [],
+                "Threshold vs F1",
+                "Threshold",
+                "F1",
+                x_key="threshold",
+                y_key="f1",
+            )
         ),
         Div(cls="mt-6")(_shap_panel(payload.get("shap_summary") or [])),
     )
@@ -1236,7 +1342,7 @@ def dashboard_embed():
     Fragment HTML per Astro SSR (`set:html`).
 
     The XGBoost holdout panel is rendered eagerly so the first HTML payload
-    already contains F1, recall, PR-AUC, ROC AUC, SHAP and the run date.
+    already contains F1, recall, PR-AUC, ROC AUC, the holdout curves, SHAP and the run date.
     """
     fragment = Div(cls="w-full")(_embed_assets(), _dashboard_core(eager_analytics=True))
     return HTMLResponse(content=to_xml(fragment), media_type="text/html")
