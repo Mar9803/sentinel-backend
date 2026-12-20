@@ -400,8 +400,10 @@ def _kpi_panel(metrics: StreamMetrics | None = None) -> Any:
         ),
         P(
             (
-                f"Pipeline correct {_pct_text(m.pipeline_accuracy_pct)}. "
-                f"Losses avoided € {m.losses_avoided_eur:,.2f}. "
+                f"Always legitimate is the share a silent model would keep. "
+                f"Missed fraud € {m.missed_fraud_eur:,.2f} · "
+                f"friction € {m.friction_eur:,.2f} · "
+                f"losses avoided € {m.losses_avoided_eur:,.2f}. "
                 "Counted on these ticks. In the file about 0.17% of rows are fraud; "
                 "this feed shows one fraud in every nine draws."
             ),
@@ -1003,27 +1005,32 @@ def _shap_panel(items: list[dict[str, Any]]) -> Any:
     )
 
 
+def _format_run_date(value: Any) -> str:
+    if not value:
+        return "run date unavailable"
+    text = str(value).replace("Z", "+00:00")
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return str(value)
+    return moment.strftime("%Y-%m-%d %H:%M UTC")
+
+
 def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
-    threshold_rows = payload.get("threshold_analysis") or []
     live_threshold = float(payload.get("threshold", 0.7))
-    live_row = next(
-        (
-            row
-            for row in threshold_rows
-            if abs(float(row.get("threshold", -1.0)) - live_threshold) < 1e-9
-        ),
-        None,
-    )
+    matrix = payload.get("confusion_matrix") or {}
     note = payload.get("note")
+    run_date = _format_run_date(payload.get("generated_at"))
 
     return Div(cls="rounded-2xl border border-slate-500 bg-slate-800/90 p-6")(
         Div(cls="flex flex-wrap items-start justify-between gap-4")(
             Div()(
                 H3("XGBoost evaluation", cls="text-lg font-black text-slate-100"),
                 P(
-                    "Temporal holdout metrics explain model quality; operational analytics explain live behavior.",
+                    "Temporal holdout on later card payments. Recall, F1 and PR-AUC matter more than raw accuracy.",
                     cls="mt-2 text-sm text-slate-400",
                 ),
+                P(f"Run date: {run_date}", cls="mt-2 text-xs font-semibold uppercase tracking-wide text-slate-300"),
             ),
             Span(
                 payload.get("status", "unavailable"),
@@ -1031,58 +1038,35 @@ def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
             ),
         ),
         Div(cls="mt-5 grid grid-cols-2 gap-3 xl:grid-cols-5")(
-            _enterprise_metric_card("Precision", f"{float(payload.get('precision', 0.0)):.3f}", "False positives under control", "text-amber-300"),
-            _enterprise_metric_card("Recall", f"{float(payload.get('recall', 0.0)):.3f}", "Coverage of actual fraud cases", KPI_GAINS_CLS),
-            _enterprise_metric_card("F1-score", f"{float(payload.get('f1', 0.0)):.3f}", "Balanced operating quality", "text-slate-100"),
+            _enterprise_metric_card("Precision", f"{float(payload.get('precision', 0.0)):.3f}", "Share of blocks that were fraud", "text-amber-300"),
+            _enterprise_metric_card("Recall", f"{float(payload.get('recall', 0.0)):.3f}", "Share of fraud the wall caught", KPI_GAINS_CLS),
+            _enterprise_metric_card("F1-score", f"{float(payload.get('f1', 0.0)):.3f}", "Balance of precision and recall", "text-slate-100"),
+            _enterprise_metric_card("PR AUC", f"{float(payload.get('pr_auc', 0.0)):.3f}", "Ranking quality under class imbalance", "text-violet-300"),
             _enterprise_metric_card("ROC AUC", f"{float(payload.get('roc_auc', 0.0)):.3f}", "Ranking quality across thresholds", "text-cyan-300"),
-            _enterprise_metric_card("PR AUC", f"{float(payload.get('pr_auc', 0.0)):.3f}", "More honest under class imbalance", "text-violet-300"),
         ),
         P(
-            note or "Use this panel to judge model quality on later transactions the model did not train on.",
+            note or "These numbers come from later rows the model did not train on.",
             cls="mt-4 text-sm text-slate-400",
         ),
         Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
-            _confusion_matrix_panel(payload.get("confusion_matrix") or {}),
+            _confusion_matrix_panel(matrix),
             Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
-                H4("Threshold trade-off", cls=KPI_LABEL_CLS),
+                H4("Why accuracy is the wrong headline", cls=KPI_LABEL_CLS),
+                P(
+                    "A silent model that always says legitimate would look accurate on this holdout, because fraud is rare. It would still miss every fraud.",
+                    cls="mt-3 text-sm text-slate-300",
+                ),
                 P(
                     (
                         f"Live wall threshold {live_threshold:.2f} · "
-                        f"F1 {float(payload.get('f1', 0.0)):.3f}."
+                        f"F1 {float(payload.get('f1', 0.0)):.3f} · "
+                        f"FN {int(matrix.get('fn', 0))} · FP {int(matrix.get('fp', 0))}."
                     ),
                     cls="mt-3 text-sm text-slate-300",
                 ),
                 P(
-                    (
-                        f"FP rate {float(live_row.get('false_positive_rate', 0.0)):.3f} · "
-                        f"FN rate {float(live_row.get('false_negative_rate', 0.0)):.3f}"
-                    )
-                    if live_row
-                    else "The curve shows how F1 moves if the wall threshold changes.",
+                    "False negatives miss fraud and burn money. False positives create friction.",
                     cls="mt-2 text-xs text-slate-400",
-                ),
-                _curve_chart(
-                    [
-                        {"x": row.get("threshold", 0.0), "y": row.get("f1", 0.0)}
-                        for row in threshold_rows
-                    ],
-                    "Threshold vs F1",
-                    "Threshold",
-                    "F1",
-                ),
-            ),
-        ),
-        Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
-            _curve_chart(payload.get("roc_curve") or [], "ROC curve", "FPR", "TPR"),
-            _curve_chart(payload.get("pr_curve") or [], "Precision-Recall curve", "Recall", "Precision"),
-        ),
-        Div(cls="mt-6 grid gap-4 xl:grid-cols-2")(
-            _shap_panel(payload.get("shap_summary") or []),
-            Div(cls="rounded-xl border border-slate-600 bg-slate-900/50 p-4")(
-                H4("Business interpretation", cls=KPI_LABEL_CLS),
-                P(
-                    "False negatives miss fraud and burn money. False positives create friction. Recall and F1 therefore matter more than raw accuracy in Sentinel.",
-                    cls="mt-3 text-sm text-slate-300",
                 ),
                 P(
                     (
@@ -1101,12 +1085,9 @@ def _xgb_evaluation_panel(payload: dict[str, Any]) -> Any:
                     else "Temporal split metadata appears after the next training run.",
                     cls="mt-2 text-xs text-slate-400",
                 ),
-                P(
-                    "Operational widgets above explain what the engine is doing now; these offline metrics explain whether the XGBoost wall is actually trustworthy.",
-                    cls="mt-4 text-xs text-slate-400",
-                ),
             ),
         ),
+        Div(cls="mt-6")(_shap_panel(payload.get("shap_summary") or [])),
     )
 
 
@@ -1134,50 +1115,32 @@ def render_transaction_result(label: str, result: dict, payload: dict[str, Any])
     )
 
 
-def _analytics_panels(*, eager: bool) -> tuple[Any, Any]:
+def _xgb_eval_panel(*, eager: bool) -> Any:
     """
-    eager=True: render panels server-side (needed for /dashboard/embed consumed by Astro SSR).
-    eager=False: HTMX placeholders (full /dashboard/ page where FastHTML already loads HTMX).
+    eager=True: render the holdout panel server-side for /dashboard/embed.
+    eager=False: HTMX placeholder on the full /dashboard/ page.
+    Enterprise snapshot stays off the public lab until Render has a database.
     """
     if eager:
-        stats = _fetch_backend_json("/api/stats")
-        recent = _fetch_backend_json("/api/analytics/recent?limit=5")
         evaluation = _fetch_backend_json("/api/evaluation/xgb")
-        enterprise = Div(
-            id="enterprise-snapshot",
-            cls="mt-8",
-            hx_get=_p("/enterprise-snapshot"),
-            hx_trigger="every 15s",
-            hx_swap="innerHTML",
-        )(_enterprise_snapshot_panel(stats, recent))
-        xgb_eval = Div(
+        return Div(
             id="xgb-eval-snapshot",
             cls="mt-8",
             hx_get=_p("/xgb-eval-snapshot"),
             hx_trigger="every 45s",
             hx_swap="innerHTML",
         )(_xgb_evaluation_panel(evaluation))
-        return enterprise, xgb_eval
 
-    enterprise = Div(
-        id="enterprise-snapshot",
-        cls="mt-8",
-        hx_get=_p("/enterprise-snapshot"),
-        hx_trigger="load, every 15s",
-        hx_swap="innerHTML",
-    )(P("Loading enterprise snapshot…", cls="text-sm text-slate-500"))
-    xgb_eval = Div(
+    return Div(
         id="xgb-eval-snapshot",
         cls="mt-8",
         hx_get=_p("/xgb-eval-snapshot"),
         hx_trigger="load, every 45s",
         hx_swap="innerHTML",
     )(P("Loading XGBoost evaluation…", cls="text-sm text-slate-500"))
-    return enterprise, xgb_eval
 
 
 def _dashboard_core(*, eager_analytics: bool = False) -> Any:
-    enterprise, xgb_eval = _analytics_panels(eager=eager_analytics)
     return Div(id="sentinel-simulation-widget", cls="w-full")(
         _scenario_lab(),
         Div(cls="mt-2 border-t border-slate-600 pt-8")(
@@ -1205,8 +1168,7 @@ def _dashboard_core(*, eager_analytics: bool = False) -> Any:
                 ),
             ),
         ),
-        enterprise,
-        xgb_eval,
+        _xgb_eval_panel(eager=eager_analytics),
     )
 
 
@@ -1273,9 +1235,8 @@ def dashboard_embed():
     """
     Fragment HTML per Astro SSR (`set:html`).
 
-    Analytics panels are rendered eagerly so the first HTML payload already contains
-    Enterprise snapshot + XGBoost evaluation without waiting for hx-trigger=load.
-    HTMX absolute URLs via _p() still refresh those panels after process().
+    The XGBoost holdout panel is rendered eagerly so the first HTML payload
+    already contains F1, recall, PR-AUC, ROC AUC, SHAP and the run date.
     """
     fragment = Div(cls="w-full")(_embed_assets(), _dashboard_core(eager_analytics=True))
     return HTMLResponse(content=to_xml(fragment), media_type="text/html")
