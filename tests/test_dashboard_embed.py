@@ -22,6 +22,7 @@ def test_embed_keeps_lab_stream_and_holdout_without_enterprise_snapshot() -> Non
     assert "Precision-Recall curve" in html
     assert "Threshold vs F1" in html
     assert "False positive rate" in html
+    assert "Artifact not generated yet." not in html
     assert "SHAP explainability" in html
     assert "Enterprise snapshot" not in html
     assert "Database status" not in html

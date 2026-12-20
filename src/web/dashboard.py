@@ -16,6 +16,7 @@ from fastcore.xml import to_xml
 from fasthtml.common import *
 from starlette.responses import HTMLResponse
 
+from src.analytics import load_xgb_evaluation
 from src.engine.wrapper import FraudWrapper
 from src.web.scenarios import (
     SCENARIO_ORDER,
@@ -374,6 +375,14 @@ def _fetch_backend_json(path: str) -> dict[str, Any]:
             response = client.get(_api(path))
             response.raise_for_status()
             return response.json()
+    except Exception as exc:
+        return {"status": "error", "detail": str(exc)}
+
+
+def _xgb_evaluation_payload() -> dict[str, Any]:
+    """Load the holdout artifact in-process. The dashboard is mounted on the same API."""
+    try:
+        return load_xgb_evaluation()
     except Exception as exc:
         return {"status": "error", "detail": str(exc)}
 
@@ -1228,7 +1237,7 @@ def _xgb_eval_panel(*, eager: bool) -> Any:
     Enterprise snapshot stays off the public lab until Render has a database.
     """
     if eager:
-        evaluation = _fetch_backend_json("/api/evaluation/xgb")
+        evaluation = _xgb_evaluation_payload()
         return Div(
             id="xgb-eval-snapshot",
             cls="mt-8",
@@ -1357,7 +1366,7 @@ def enterprise_snapshot():
 
 @rt("/xgb-eval-snapshot")
 def xgb_eval_snapshot():
-    payload = _fetch_backend_json("/api/evaluation/xgb")
+    payload = _xgb_evaluation_payload()
     return _html_response(_xgb_evaluation_panel(payload))
 
 
